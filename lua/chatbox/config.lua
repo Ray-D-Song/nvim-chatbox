@@ -25,6 +25,8 @@ M.defaults = {
     clear = "<C-l>", -- Clear conversation history
     switch_focus = "<Tab>", -- Switch focus between output and input windows
     copy_code = "y", -- Copy fenced code block in output window (Normal mode)
+    scroll_up = { "<C-u>", "<PageUp>" }, -- Scroll output pane up (works in Prompt n/i and Output n)
+    scroll_down = { "<C-d>", "<PageDown>" }, -- Scroll output pane down (resumes auto-scroll at bottom)
   },
 
   -- Read-only agent tools for autonomous codebase exploration

@@ -300,6 +300,8 @@ function M.new()
     _closing = false,
     _augroup = nil,
     _highlighted_buf = nil,
+    _auto_scroll = true,
+    _rendering = false,
   }
 
   local function is_valid_win(win)
@@ -364,7 +366,10 @@ function M.new()
       end
     end
     local status = (self.session and self.session.status_text) or "ready"
-    local badge = (self.session and self.session:is_busy()) and (" ● " .. status) or ""
+    local badge = ""
+    if self.session and self.session:is_busy() then
+      badge = self._auto_scroll and (" ● " .. status) or (" ● " .. status .. " (scroll paused)")
+    end
     return string.format(" Chatbox%s · %s%s ", loc, model, badge)
   end
 
@@ -408,32 +413,101 @@ function M.new()
     return is_valid_win(self.out_win) or is_valid_win(self.in_win)
   end
 
+  local function sync_auto_scroll()
+    if self._rendering or not (is_valid_win(self.out_win) and is_valid_buf(self.out_buf)) then
+      return
+    end
+    local total = vim.api.nvim_buf_line_count(self.out_buf)
+    local at_bottom = vim.api.nvim_win_call(self.out_win, function()
+      local last_vis = vim.fn.line("w$")
+      local cur_line = vim.api.nvim_win_get_cursor(self.out_win)[1]
+      return last_vis >= total and cur_line >= math.max(1, total - 1)
+    end)
+    if self._auto_scroll ~= at_bottom then
+      self._auto_scroll = at_bottom
+      update_titles()
+    end
+  end
+
+  function self:scroll_output(direction)
+    if not (is_valid_win(self.out_win) and is_valid_buf(self.out_buf)) then
+      return
+    end
+    local win_h = vim.api.nvim_win_get_height(self.out_win)
+    local step
+    if direction == "up" then
+      step = -math.max(3, math.floor(win_h / 2))
+    elseif direction == "down" then
+      step = math.max(3, math.floor(win_h / 2))
+    else
+      step = tonumber(direction) or 0
+    end
+    if step == 0 then
+      return
+    end
+
+    self._rendering = true
+    local total = vim.api.nvim_buf_line_count(self.out_buf)
+    local reached_bottom = false
+    pcall(vim.api.nvim_win_call, self.out_win, function()
+      local count = math.abs(math.floor(step))
+      if step < 0 then
+        -- Scroll viewport up by `count` screen lines (respects wrapped Markdown lines).
+        vim.cmd("silent! normal! " .. count .. "\25")
+        reached_bottom = false
+      else
+        -- Scroll viewport down by `count` screen lines.
+        vim.cmd("silent! normal! " .. count .. "\5")
+        local last_vis = vim.fn.line("w$")
+        if last_vis >= total then
+          pcall(vim.api.nvim_win_set_cursor, self.out_win, { math.max(1, total), 0 })
+          reached_bottom = true
+        end
+      end
+    end)
+    self._rendering = false
+
+    self._auto_scroll = reached_bottom
+    update_titles()
+  end
+
   function self:render()
     if not (is_valid_buf(self.out_buf) and self.session) then
       return
     end
 
-    local prev_count = vim.api.nvim_buf_line_count(self.out_buf)
-    local stick_bottom = true
-    if is_valid_win(self.out_win) then
-      local cur_win = vim.api.nvim_get_current_win()
-      if cur_win == self.out_win then
-        local cursor = vim.api.nvim_win_get_cursor(self.out_win)
-        stick_bottom = cursor[1] >= math.max(1, prev_count - 2)
+    local saved_view = nil
+    if not self._auto_scroll and is_valid_win(self.out_win) then
+      local ok_v, v = pcall(vim.api.nvim_win_call, self.out_win, vim.fn.winsaveview)
+      if ok_v and type(v) == "table" then
+        saved_view = v
       end
     end
 
+    self._rendering = true
     local lines = M.render_lines(self.session, self.opts)
     vim.bo[self.out_buf].modifiable = true
     vim.api.nvim_buf_set_lines(self.out_buf, 0, -1, false, lines)
     vim.bo[self.out_buf].modifiable = false
 
-    update_titles()
-
-    if stick_bottom and is_valid_win(self.out_win) then
-      local target_line = math.max(1, #lines)
-      pcall(vim.api.nvim_win_set_cursor, self.out_win, { target_line, 0 })
+    if is_valid_win(self.out_win) then
+      if self._auto_scroll then
+        local target_line = math.max(1, #lines)
+        pcall(vim.api.nvim_win_set_cursor, self.out_win, { target_line, 0 })
+        pcall(vim.api.nvim_win_call, self.out_win, function()
+          vim.cmd("silent! normal! G$")
+        end)
+      elseif saved_view then
+        saved_view.lnum = clamp(saved_view.lnum or 1, 1, math.max(1, #lines))
+        saved_view.topline = clamp(saved_view.topline or 1, 1, math.max(1, #lines))
+        pcall(vim.api.nvim_win_call, self.out_win, function()
+          vim.fn.winrestview(saved_view)
+        end)
+      end
     end
+    self._rendering = false
+
+    update_titles()
   end
 
   function self:submit()
@@ -451,6 +525,7 @@ function M.new()
       pcall(vim.api.nvim_win_set_cursor, self.in_win, { 1, 0 })
     end
     update_placeholder()
+    self._auto_scroll = true
 
     self.session:ask(text, {
       on_update = function()
@@ -477,6 +552,7 @@ function M.new()
       return
     end
     self.session:clear()
+    self._auto_scroll = true
     if is_valid_buf(self.in_buf) then
       vim.api.nvim_buf_set_lines(self.in_buf, 0, -1, false, { "" })
       update_placeholder()
@@ -604,6 +680,23 @@ function M.new()
       end, buf, "Chatbox: switch pane")
     end
 
+    -- Scroll output pane from Prompt (Normal & Insert) or Output (Normal) without losing focus
+    map_list({ "n", "i" }, km.scroll_up, function()
+      self:scroll_output("up")
+    end, self.in_buf, "Chatbox: scroll output up")
+
+    map_list({ "n", "i" }, km.scroll_down, function()
+      self:scroll_output("down")
+    end, self.in_buf, "Chatbox: scroll output down")
+
+    map_list("n", km.scroll_up, function()
+      self:scroll_output("up")
+    end, self.out_buf, "Chatbox: scroll output up")
+
+    map_list("n", km.scroll_down, function()
+      self:scroll_output("down")
+    end, self.out_buf, "Chatbox: scroll output down")
+
     -- Output buffer specific keymaps
     map_list("n", km.copy_code, function()
       self:copy_code()
@@ -635,6 +728,7 @@ function M.new()
   function self:open(session, opts)
     self.session = session
     self.opts = opts or config.get()
+    self._auto_scroll = true
     local ui = self.opts.ui or config.defaults.ui
 
     if self:is_open() then
@@ -726,6 +820,19 @@ function M.new()
       group = self._augroup,
       buffer = self.in_buf,
       callback = update_placeholder,
+    })
+    vim.api.nvim_create_autocmd("CursorMoved", {
+      group = self._augroup,
+      buffer = self.out_buf,
+      callback = sync_auto_scroll,
+    })
+    vim.api.nvim_create_autocmd("WinScrolled", {
+      group = self._augroup,
+      callback = function(ev)
+        if tonumber(ev.match) == self.out_win then
+          sync_auto_scroll()
+        end
+      end,
     })
     vim.api.nvim_create_autocmd("WinClosed", {
       group = self._augroup,

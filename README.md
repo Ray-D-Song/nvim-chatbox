@@ -69,6 +69,8 @@ require("chatbox").setup({
     clear = "<C-l>",
     switch_focus = "<Tab>",
     copy_code = "y",          -- Output window (Normal mode)
+    scroll_up = { "<C-u>", "<PageUp>" },     -- Scroll output up (Prompt n/i, Output n)
+    scroll_down = { "<C-d>", "<PageDown>" }, -- Scroll output down (resumes auto-scroll at bottom)
   },
 
   -- Read-only agent tools
@@ -136,6 +138,7 @@ ui = {
 | `:ChatboxClear` | Clear conversation history |
 | `:ChatboxStop` | Cancel active generation |
 | `<CR>` / `<C-s>` | Send prompt (use `<C-j>` for newline in Insert mode) |
+| `<C-u>` / `<C-d>` / `<PageUp>` / `<PageDown>` | Scroll output up/down from either pane (pauses auto-scroll while reading above, resumes at bottom) |
 | `<Tab>` (Normal) | Switch focus between output and prompt windows |
 | `y` (Output Normal) | Copy fenced code block under cursor (or latest block) |
 | `<C-c>` | Stop streaming / agent tool loop |
