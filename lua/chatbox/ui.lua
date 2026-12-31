@@ -191,50 +191,65 @@ local function append_split_lines(target, text, prefix)
   end
 end
 
+local function append_context_block(lines, ctx, label, ui)
+  if not ctx then
+    return
+  end
+  local loc = ctx.relpath or "[No Name]"
+  if ctx.has_selection then
+    loc = string.format("%s (L%d-L%d)", loc, ctx.start_line or 1, ctx.end_line or 1)
+  elseif ctx.start_line then
+    loc = string.format("%s (L%d)", loc, ctx.start_line)
+  end
+  lines[#lines + 1] = "> **" .. label .. ":** `" .. loc .. "`"
+
+  if ui.show_context_preview and ctx.has_selection and ctx.text and ctx.text ~= "" then
+    local preview_limit = ui.context_preview_lines or 8
+    local code_lines = {}
+    append_split_lines(code_lines, ctx.text)
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "```" .. (ctx.filetype or "")
+    local shown = math.min(#code_lines, preview_limit)
+    for i = 1, shown do
+      lines[#lines + 1] = code_lines[i]
+    end
+    if #code_lines > shown then
+      lines[#lines + 1] = string.format("... (%d more lines)", #code_lines - shown)
+    end
+    lines[#lines + 1] = "```"
+  end
+end
+
 --- Render a session into Markdown lines for the top output buffer.
 function M.render_lines(session, opts)
   opts = opts or config.get()
   local ui = opts.ui or config.defaults.ui
   local lines = {}
+  local turns = (session and session.turns) or {}
   local ctx = session and session.ctx
 
-  if ctx then
-    local loc = ctx.relpath or "[No Name]"
-    if ctx.has_selection then
-      loc = string.format("%s (L%d-L%d)", loc, ctx.start_line or 1, ctx.end_line or 1)
-    elseif ctx.start_line then
-      loc = string.format("%s (L%d)", loc, ctx.start_line)
-    end
-    lines[#lines + 1] = "> **Context:** `" .. loc .. "`"
-
-    if ui.show_context_preview and ctx.has_selection and ctx.text and ctx.text ~= "" then
-      local preview_limit = ui.context_preview_lines or 8
-      local code_lines = {}
-      append_split_lines(code_lines, ctx.text)
-      lines[#lines + 1] = ""
-      lines[#lines + 1] = "```" .. (ctx.filetype or "")
-      local shown = math.min(#code_lines, preview_limit)
-      for i = 1, shown do
-        lines[#lines + 1] = code_lines[i]
-      end
-      if #code_lines > shown then
-        lines[#lines + 1] = string.format("... (%d more lines)", #code_lines - shown)
-      end
-      lines[#lines + 1] = "```"
-    end
+  if #turns == 0 then
+    append_context_block(lines, ctx, "Context", ui)
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "_Ask a question below. Press `<CR>` (or `<C-s>`) to send, `/clear` to reset session, `<C-u>/<C-d>` to scroll._"
+    return lines
   end
 
-  local turns = (session and session.turns) or {}
-  if #turns == 0 then
-    lines[#lines + 1] = ""
-    lines[#lines + 1] = "_Ask a question below. Press `<CR>` (or `<C-s>`) to send, `<C-j>` for newline, `<Tab>` to switch panes._"
-    return lines
+  if ctx and not turns[1].context then
+    -- Show the initial session context only if there's an initial context before turn 1
+    -- (when switching contexts later, each turn renders its own updated context block).
+    local initial_ctx = session._initial_ctx or ctx
+    append_context_block(lines, initial_ctx, "Context", ui)
   end
 
   for _, turn in ipairs(turns) do
     lines[#lines + 1] = ""
     lines[#lines + 1] = "---"
     lines[#lines + 1] = ""
+    if turn.context then
+      append_context_block(lines, turn.context, "Context", ui)
+      lines[#lines + 1] = ""
+    end
     lines[#lines + 1] = "### You"
     lines[#lines + 1] = ""
     append_split_lines(lines, turn.user_text)
@@ -275,6 +290,13 @@ function M.render_lines(session, opts)
       lines[#lines + 1] = "> *Generation stopped.*"
       lines[#lines + 1] = ""
     end
+  end
+
+  if session and session._pending_ctx then
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "---"
+    lines[#lines + 1] = ""
+    append_context_block(lines, session._pending_ctx, "Next Context", ui)
   end
 
   -- Trim trailing empty lines for cleaner viewport bottom
@@ -526,6 +548,12 @@ function M.new()
     end
     update_placeholder()
     self._auto_scroll = true
+
+    if text:lower() == "/clear" then
+      self:clear()
+      vim.notify("Chatbox: session cleared", vim.log.levels.INFO)
+      return
+    end
 
     self.session:ask(text, {
       on_update = function()

@@ -87,12 +87,22 @@ function M.setup(opts)
   return merged
 end
 
---- Capture the active visual selection and open the floating chatbox.
+local function ensure_session(ctx, opts)
+  if state.session then
+    state.session.opts = opts
+    state.session:update_context(ctx)
+  else
+    state.session = agent.new_session(ctx, opts)
+  end
+  return state.session
+end
+
+--- Capture the active visual selection and open the floating chatbox (preserves existing session).
 function M.open_visual()
   local opts = config.get()
   local ctx = context.capture_visual()
-  state.session = agent.new_session(ctx, opts)
-  ensure_ui():open(state.session, opts)
+  local session = ensure_session(ctx, opts)
+  ensure_ui():open(session, opts)
 end
 
 --- Open chatbox for the current buffer (normal mode) or with an optional initial prompt.
@@ -100,13 +110,13 @@ function M.open(open_opts)
   open_opts = open_opts or {}
   local opts = config.get()
   local ctx = open_opts.ctx or context.capture_buffer()
-  state.session = agent.new_session(ctx, opts)
+  local session = ensure_session(ctx, opts)
   local view = ensure_ui()
-  view:open(state.session, opts)
+  view:open(session, opts)
 
   if type(open_opts.prompt) == "string" and open_opts.prompt ~= "" then
     vim.cmd("stopinsert")
-    state.session:ask(open_opts.prompt, {
+    session:ask(open_opts.prompt, {
       on_update = function()
         view:render()
       end,

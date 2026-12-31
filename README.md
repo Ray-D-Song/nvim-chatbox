@@ -9,7 +9,7 @@ A pure-Lua Neovim plugin for asking an AI assistant questions about selected cod
 - **100% Pure Lua** — zero third-party Lua plugin dependencies (uses Neovim's built-in API + `curl` for SSE streaming).
 - **Select & Ask** — visually select code (`v`, `V`, or `<C-v>`) and press `a` (configurable) to pop up the floating chatbox right away.
 - **OpenAI-Compatible SSE Streaming** — supports `/v1/chat/completions` and `/v1/responses` (with automatic fallback when a reasoning model requires `/v1/responses` for tool calls), working with OpenAI, DeepSeek (including `reasoning_content`), OpenRouter, Ollama, vLLM, and compatible gateways.
-- **Dual-Pane Floating UI** — top Markdown output pane with live streaming + bottom input pane for multi-turn follow-up questions.
+- **Dual-Pane Floating UI & Persistent Session** — top Markdown output pane with live streaming + bottom input pane for multi-turn follow-ups. Selecting new code keeps your existing session and attaches the new snippet to the next question until you run `/clear`.
 - **Configurable Positioning** — `"cursor"` (near selected code), `"center"`, `"right"`, `"left"`, `"top"`, `"bottom"`, or a custom layout function.
 - **Autonomous Read-Only Codebase Agent** — equips the AI with safe, workspace-sandboxed read-only tools so it can inspect related code before answering:
   - `read_file` — read line ranges from workspace files (including unsaved Neovim buffers).
@@ -142,7 +142,7 @@ ui = {
 | `<Tab>` (Normal) | Switch focus between output and prompt windows |
 | `y` (Output Normal) | Copy fenced code block under cursor (or latest block) |
 | `<C-c>` | Stop streaming / agent tool loop |
-| `<C-l>` (Normal) | Clear conversation |
+| `/clear` (in Prompt) / `<C-l>` (Normal) | Clear conversation session and start fresh |
 | `q` / `<Esc>` (Normal) | Close Chatbox |
 
 ## Highlight Groups

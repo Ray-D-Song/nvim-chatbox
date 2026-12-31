@@ -13,16 +13,11 @@ local DEFAULT_SYSTEM_PROMPT = table.concat({
   "Focus purely on answering questions and explaining clearly in Markdown. Reply in the same language as the user's question.",
 }, "\n")
 
-function M.build_system_prompt(ctx, opts)
-  opts = opts or config.get()
-  local base = (type(opts.system_prompt) == "string" and opts.system_prompt ~= "") and opts.system_prompt
-    or DEFAULT_SYSTEM_PROMPT
-
+function M.format_context_block(ctx)
   if not ctx then
-    return base
+    return ""
   end
-
-  local parts = { base, "", "## Current Editor Context" }
+  local parts = {}
   if ctx.root and ctx.root ~= "" then
     parts[#parts + 1] = "- Project root: `" .. ctx.root .. "`"
   end
@@ -47,6 +42,35 @@ function M.build_system_prompt(ctx, opts)
   return table.concat(parts, "\n")
 end
 
+function M.build_system_prompt(ctx, opts)
+  opts = opts or config.get()
+  local base = (type(opts.system_prompt) == "string" and opts.system_prompt ~= "") and opts.system_prompt
+    or DEFAULT_SYSTEM_PROMPT
+
+  if not ctx then
+    return base
+  end
+
+  local block = M.format_context_block(ctx)
+  if block == "" then
+    return base
+  end
+  return base .. "\n\n## Current Editor Context\n" .. block
+end
+
+local function context_fingerprint(ctx)
+  if not ctx then
+    return ""
+  end
+  return table.concat({
+    tostring(ctx.filepath or ""),
+    tostring(ctx.start_line or ""),
+    tostring(ctx.end_line or ""),
+    tostring(ctx.has_selection == true),
+    tostring(ctx.text or ""),
+  }, "\0")
+end
+
 --- Create a multi-turn chat session bound to a code context.
 --- `deps` (optional, for testing): `{ client = ..., tools = ... }`
 function M.new_session(ctx, opts, deps)
@@ -57,6 +81,7 @@ function M.new_session(ctx, opts, deps)
 
   local session = {
     ctx = ctx,
+    _initial_ctx = ctx,
     opts = opts,
     messages = {
       { role = "system", content = M.build_system_prompt(ctx, opts) },
@@ -65,6 +90,8 @@ function M.new_session(ctx, opts, deps)
     busy = false,
     status_text = "ready",
     api_mode = opts.api_mode or "auto",
+    _pending_ctx = nil,
+    _last_ctx_fp = context_fingerprint(ctx),
     _active_handle = nil,
     _run_id = 0,
   }
@@ -107,11 +134,37 @@ function M.new_session(ctx, opts, deps)
 
   function session:clear()
     self:cancel()
+    self._initial_ctx = self.ctx
     self.messages = {
       { role = "system", content = M.build_system_prompt(self.ctx, self.opts) },
     }
     self.turns = {}
+    self._pending_ctx = nil
+    self._last_ctx_fp = context_fingerprint(self.ctx)
     self.status_text = "ready"
+  end
+
+  --- Attach a new code selection / buffer context without clearing existing conversation history.
+  function session:update_context(new_ctx)
+    if not new_ctx then
+      return
+    end
+    self.ctx = new_ctx
+    local fp = context_fingerprint(new_ctx)
+
+    if #self.turns == 0 then
+      self._initial_ctx = new_ctx
+      self.messages = {
+        { role = "system", content = M.build_system_prompt(new_ctx, self.opts) },
+      }
+      self._pending_ctx = nil
+      self._last_ctx_fp = fp
+      return
+    end
+
+    if fp ~= self._last_ctx_fp then
+      self._pending_ctx = new_ctx
+    end
   end
 
   function session:set_context(new_ctx)
@@ -135,8 +188,20 @@ function M.new_session(ctx, opts, deps)
     self.busy = true
     self.status_text = "thinking..."
 
+    local attached_ctx = self._pending_ctx
+    local api_content = trimmed
+    if attached_ctx then
+      local block = M.format_context_block(attached_ctx)
+      if block ~= "" then
+        api_content = "[Updated Editor Context]\n" .. block .. "\n\n" .. trimmed
+      end
+      self._last_ctx_fp = context_fingerprint(attached_ctx)
+      self._pending_ctx = nil
+    end
+
     local turn = {
       user_text = trimmed,
+      context = attached_ctx,
       steps = {},
       error = nil,
       status = "streaming",
@@ -144,7 +209,7 @@ function M.new_session(ctx, opts, deps)
     self.turns[#self.turns + 1] = turn
     self.messages[#self.messages + 1] = {
       role = "user",
-      content = trimmed,
+      content = api_content,
     }
 
     local function notify_update()
