@@ -873,8 +873,8 @@ test("end-to-end: live OpenAI SSE streaming + autonomous read_file tool loop + m
     assert_true(rendered:find("read_file(helper.lua:1-10)", 1, true), "missing tool step in render:\n" .. rendered)
     assert_true(rendered:find("`MAGIC_VALUE = 42`", 1, true), "missing verified answer in render:\n" .. rendered)
 
-    -- Verify selecting new code keeps the same session and attaches new context to the next turn
-    local new_ctx = {
+    -- Verify selecting multiple code blocks keeps the same session and accumulates attached contexts
+    local new_ctx1 = {
       bufnr = 2,
       root = tmp_root,
       filepath = tmp_root .. "/helper.lua",
@@ -885,10 +885,24 @@ test("end-to-end: live OpenAI SSE streaming + autonomous read_file tool loop + m
       text = "function H.add(a, b)\n  return a + b\nend",
       has_selection = true,
     }
-    session:update_context(new_ctx)
+    local new_ctx2 = {
+      bufnr = 1,
+      root = tmp_root,
+      filepath = tmp_root .. "/src/main.lua",
+      relpath = "src/main.lua",
+      filetype = "lua",
+      start_line = 2,
+      end_line = 2,
+      text = "print(H.add(1, H.MAGIC_VALUE))",
+      has_selection = true,
+    }
+    session:update_context(new_ctx1)
+    session:update_context(new_ctx2)
     assert_eq(#session.turns, 1, "updating context must preserve existing turns")
+    assert_eq(#session._pending_contexts, 2, "multiple visual selections should accumulate")
     local pending_render = table.concat(ui.render_lines(session, opts), "\n")
-    assert_true(pending_render:find("Next Context", 1, true) and pending_render:find("helper.lua (L3-L5)", 1, true), pending_render)
+    assert_true(pending_render:find("Attached Context #1", 1, true) and pending_render:find("helper.lua (L3-L5)", 1, true), pending_render)
+    assert_true(pending_render:find("Attached Context #2", 1, true) and pending_render:find("src/main.lua (L2-L2)", 1, true), pending_render)
 
     local done_turn2 = false
     session:ask("Follow-up question about H.add", {
@@ -902,7 +916,7 @@ test("end-to-end: live OpenAI SSE streaming + autonomous read_file tool loop + m
     assert_true(err_received == nil, "unexpected turn 2 error: " .. tostring(err_received))
     assert_true(done_turn2, "expected turn 2 on_done")
     assert_eq(#session.turns, 2)
-    assert_true(session._pending_ctx == nil, "pending context should be consumed on ask")
+    assert_eq(#session._pending_contexts, 0, "pending contexts should be consumed on ask")
     local turn2_user_msg = nil
     for i = #session.messages, 1, -1 do
       if session.messages[i].role == "user" then
@@ -910,13 +924,14 @@ test("end-to-end: live OpenAI SSE streaming + autonomous read_file tool loop + m
         break
       end
     end
-    assert_true(turn2_user_msg and turn2_user_msg:find("function H.add(a, b)", 1, true), "turn 2 API message should attach new selection")
+    assert_true(turn2_user_msg and turn2_user_msg:find("function H.add(a, b)", 1, true), "turn 2 API message should attach ctx 1")
+    assert_true(turn2_user_msg and turn2_user_msg:find("print(H.add(1, H.MAGIC_VALUE))", 1, true), "turn 2 API message should attach ctx 2")
 
-    -- Verify clear() resets turns and history while keeping current context
+    -- Verify clear() resets turns and history while keeping latest context
     session:clear()
     assert_eq(#session.turns, 0)
     assert_eq(#session.messages, 1)
-    assert_eq(session.ctx.relpath, "helper.lua")
+    assert_eq(session.ctx.relpath, "src/main.lua")
 
     -- Verify HTTP 401 error handling against /v1/error/chat/completions
     local err_opts = config.setup({

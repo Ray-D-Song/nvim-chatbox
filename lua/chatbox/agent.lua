@@ -102,11 +102,14 @@ function M.new_session(ctx, opts, deps)
     busy = false,
     status_text = "ready",
     api_mode = opts.api_mode or "auto",
-    _pending_ctx = nil,
+    _pending_contexts = {},
     _last_ctx_fp = context_fingerprint(ctx),
     _active_handle = nil,
     _run_id = 0,
   }
+  if ctx and ctx.has_selection then
+    session._pending_contexts[1] = ctx
+  end
 
   local function decode_args_safe(raw)
     if type(raw) == "table" then
@@ -163,12 +166,13 @@ function M.new_session(ctx, opts, deps)
       { role = "system", content = M.build_system_prompt(self.ctx, self.opts) },
     }
     self.turns = {}
-    self._pending_ctx = nil
+    self._pending_contexts = {}
     self._last_ctx_fp = context_fingerprint(self.ctx)
     self.status_text = "ready"
   end
 
   --- Attach a new code selection / buffer context without clearing existing conversation history.
+  --- Multiple visual selections accumulate until the next prompt is sent.
   function session:update_context(new_ctx)
     if not new_ctx then
       return
@@ -176,18 +180,34 @@ function M.new_session(ctx, opts, deps)
     self.ctx = new_ctx
     local fp = context_fingerprint(new_ctx)
 
-    if #self.turns == 0 then
+    if new_ctx.has_selection then
+      for _, existing in ipairs(self._pending_contexts) do
+        if context_fingerprint(existing) == fp then
+          return
+        end
+      end
+      self._pending_contexts[#self._pending_contexts + 1] = new_ctx
+      if #self.turns == 0 and #self._pending_contexts == 1 then
+        self._initial_ctx = new_ctx
+        self.messages = {
+          { role = "system", content = M.build_system_prompt(new_ctx, self.opts) },
+        }
+        self._last_ctx_fp = fp
+      end
+      return
+    end
+
+    if #self.turns == 0 and #self._pending_contexts == 0 then
       self._initial_ctx = new_ctx
       self.messages = {
         { role = "system", content = M.build_system_prompt(new_ctx, self.opts) },
       }
-      self._pending_ctx = nil
       self._last_ctx_fp = fp
       return
     end
 
-    if fp ~= self._last_ctx_fp then
-      self._pending_ctx = new_ctx
+    if fp ~= self._last_ctx_fp and #self._pending_contexts == 0 then
+      self._pending_contexts[1] = new_ctx
     end
   end
 
@@ -212,20 +232,34 @@ function M.new_session(ctx, opts, deps)
     self.busy = true
     self.status_text = "thinking..."
 
-    local attached_ctx = self._pending_ctx
+    local attached_list = self._pending_contexts or {}
     local api_content = trimmed
-    if attached_ctx then
-      local block = M.format_context_block(attached_ctx)
-      if block ~= "" then
-        api_content = "[Updated Editor Context]\n" .. block .. "\n\n" .. trimmed
+    local turn_contexts = nil
+
+    if #attached_list > 0 then
+      -- On the very first turn with a single selection, it's already in the system prompt unless multiple were added.
+      local need_inline = (#self.turns > 0) or (#attached_list > 1) or (context_fingerprint(attached_list[1]) ~= self._last_ctx_fp)
+      if need_inline then
+        local blocks = {}
+        for idx, actx in ipairs(attached_list) do
+          local block = M.format_context_block(actx)
+          if block ~= "" then
+            local hdr = #attached_list > 1 and string.format("[Attached Code Context #%d]", idx) or "[Attached Code Context]"
+            blocks[#blocks + 1] = hdr .. "\n" .. block
+          end
+        end
+        if #blocks > 0 then
+          api_content = table.concat(blocks, "\n\n") .. "\n\n" .. trimmed
+        end
       end
-      self._last_ctx_fp = context_fingerprint(attached_ctx)
-      self._pending_ctx = nil
+      turn_contexts = attached_list
+      self._last_ctx_fp = context_fingerprint(attached_list[#attached_list])
+      self._pending_contexts = {}
     end
 
     local turn = {
       user_text = trimmed,
-      context = attached_ctx,
+      contexts = turn_contexts,
       steps = {},
       error = nil,
       status = "streaming",
@@ -423,7 +457,7 @@ function M.restore_session(record, opts, deps)
   if type(record.turns) == "table" then
     session.turns = record.turns
   end
-  session._pending_ctx = nil
+  session._pending_contexts = {}
   session._last_ctx_fp = context_fingerprint(ctx)
   session.status_text = "ready"
   return session

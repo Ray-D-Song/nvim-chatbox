@@ -107,12 +107,20 @@ local function ensure_session(ctx, opts)
   return state.session
 end
 
---- Capture the active visual selection and open the floating chatbox (preserves existing session).
+--- Capture the active visual selection and attach it to the chatbox (adds to sidebar context when in sidebar mode).
 function M.open_visual()
   local opts = config.get()
   local ctx = context.capture_visual()
+  local view = ensure_ui()
+  local was_sidebar = view:is_open() and view._layout_mode == "sidebar"
   local session = ensure_session(ctx, opts)
-  ensure_ui():open(session, opts)
+  view:open(session, opts)
+  if was_sidebar and ctx.has_selection then
+    vim.notify(
+      string.format("Chatbox: attached %s (L%d-L%d)", ctx.relpath or "[No Name]", ctx.start_line or 1, ctx.end_line or 1),
+      vim.log.levels.INFO
+    )
+  end
 end
 
 --- Open chatbox for the current buffer (normal mode) or with an optional initial prompt.

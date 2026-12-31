@@ -242,15 +242,25 @@ function M.render_lines(session, opts)
   local ctx = session and session.ctx
 
   if #turns == 0 then
-    append_context_block(lines, ctx, "Context", ui)
+    local pending = (session and session._pending_contexts) or {}
+    if #pending > 0 then
+      for i, pctx in ipairs(pending) do
+        if i > 1 then
+          lines[#lines + 1] = ""
+        end
+        local label = #pending > 1 and ("Context #" .. i) or "Context"
+        append_context_block(lines, pctx, label, ui)
+      end
+    else
+      append_context_block(lines, ctx, "Context", ui)
+    end
     lines[#lines + 1] = ""
     lines[#lines + 1] = "_Ask a question below. `<CR>` send · `/sessions` restore history · `/clear` new session · `<C-u>/<C-d>` scroll._"
     return lines
   end
 
-  if ctx and not turns[1].context then
-    -- Show the initial session context only if there's an initial context before turn 1
-    -- (when switching contexts later, each turn renders its own updated context block).
+  local first_has_ctx = (turns[1].contexts and #turns[1].contexts > 0) or turns[1].context ~= nil
+  if ctx and not first_has_ctx then
     local initial_ctx = session._initial_ctx or ctx
     append_context_block(lines, initial_ctx, "Context", ui)
   end
@@ -259,7 +269,14 @@ function M.render_lines(session, opts)
     lines[#lines + 1] = ""
     lines[#lines + 1] = "---"
     lines[#lines + 1] = ""
-    if turn.context then
+    local t_ctxs = turn.contexts
+    if type(t_ctxs) == "table" and #t_ctxs > 0 then
+      for i, tctx in ipairs(t_ctxs) do
+        local label = #t_ctxs > 1 and ("Context #" .. i) or "Context"
+        append_context_block(lines, tctx, label, ui)
+        lines[#lines + 1] = ""
+      end
+    elseif turn.context then
       append_context_block(lines, turn.context, "Context", ui)
       lines[#lines + 1] = ""
     end
@@ -305,11 +322,18 @@ function M.render_lines(session, opts)
     end
   end
 
-  if session and session._pending_ctx then
+  local pending = (session and session._pending_contexts) or {}
+  if #pending > 0 then
     lines[#lines + 1] = ""
     lines[#lines + 1] = "---"
     lines[#lines + 1] = ""
-    append_context_block(lines, session._pending_ctx, "Next Context", ui)
+    for i, pctx in ipairs(pending) do
+      if i > 1 then
+        lines[#lines + 1] = ""
+      end
+      local label = #pending > 1 and ("Attached Context #" .. i) or "Attached Context"
+      append_context_block(lines, pctx, label, ui)
+    end
   end
 
   -- Trim trailing empty lines for cleaner viewport bottom
@@ -918,7 +942,9 @@ function M.new(callbacks)
     self.opts = opts or config.get()
     self._auto_scroll = true
     local ui = self.opts.ui or config.defaults.ui
-    local desired_layout = (ui.layout == "float") and "float" or "sidebar"
+    -- Never pop a floating window if the sidebar is already open or configured as sidebar mode.
+    local sidebar_active = is_valid_win(self.out_win) and is_valid_win(self.in_win) and self._layout_mode == "sidebar"
+    local desired_layout = (sidebar_active or ui.layout ~= "float") and "sidebar" or "float"
 
     local cur_win = vim.api.nvim_get_current_win()
     if cur_win ~= self.out_win and cur_win ~= self.in_win then

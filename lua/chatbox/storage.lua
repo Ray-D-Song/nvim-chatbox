@@ -93,9 +93,17 @@ local function sanitize_turns(turns)
         text = s.text,
       }
     end
+    local ctx_list = nil
+    if type(turn.contexts) == "table" and #turn.contexts > 0 then
+      ctx_list = {}
+      for _, c in ipairs(turn.contexts) do
+        ctx_list[#ctx_list + 1] = sanitize_ctx(c)
+      end
+    end
     out[#out + 1] = {
       user_text = turn.user_text,
       context = sanitize_ctx(turn.context),
+      contexts = ctx_list,
       steps = steps,
       error = turn.error,
       status = (turn.status == "streaming" or turn.status == "running_tools") and "cancelled" or turn.status,
