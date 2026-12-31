@@ -1,0 +1,214 @@
+local M = {}
+
+M.defaults = {
+  -- OpenAI-compatible API settings
+  base_url = nil, -- Falls back to CHATBOX_BASE_URL -> OPENAI_BASE_URL -> https://api.openai.com/v1
+  api_key = nil, -- String or function(); falls back to CHATBOX_API_KEY -> OPENAI_API_KEY
+  model = nil, -- Falls back to CHATBOX_MODEL -> OPENAI_MODEL -> gpt-4o-mini
+  headers = {}, -- Extra HTTP headers table, e.g. { ["HTTP-Referer"] = "..." }
+  extra_body = {}, -- Extra JSON fields merged into the request payload
+  timeout_ms = 120000,
+  system_prompt = nil, -- Optional custom system prompt override
+
+  -- Trigger keymap in visual mode (set to false or nil to disable)
+  keymap = "a",
+
+  -- Keymaps inside the floating chatbox windows
+  keymaps = {
+    close = { "q", "<Esc>" },
+    submit_insert = "<CR>", -- Set to false to disable submitting with Enter in Insert mode
+    submit_normal = "<CR>",
+    submit_alt = "<C-s>", -- Submit in both Insert and Normal modes
+    newline_insert = "<C-j>", -- Insert a literal newline in Insert mode
+    cancel = "<C-c>", -- Stop current generation / tool loop
+    clear = "<C-l>", -- Clear conversation history
+    switch_focus = "<Tab>", -- Switch focus between output and input windows
+    copy_code = "y", -- Copy fenced code block in output window (Normal mode)
+  },
+
+  -- Read-only agent tools for autonomous codebase exploration
+  tools = {
+    enabled = true,
+    max_rounds = 8,
+    max_file_lines = 250,
+    max_file_bytes = 20000,
+    max_search_results = 50,
+    max_list_results = 120,
+    allow_outside_root = false,
+    lsp_timeout_ms = 3000,
+    ignore_dirs = {
+      ".git",
+      "node_modules",
+      "dist",
+      "build",
+      "target",
+      ".next",
+      ".nuxt",
+      ".cache",
+      "__pycache__",
+      ".venv",
+      "venv",
+      ".idea",
+      ".vscode",
+    },
+    enabled_tools = {
+      read_file = true,
+      list_files = true,
+      grep_search = true,
+      get_diagnostics = true,
+      lsp_query = true,
+    },
+  },
+
+  -- Floating UI appearance and placement
+  ui = {
+    -- "cursor" | "center" | "right" | "left" | "top" | "bottom" | function(ctx, editor) -> { row, col, width, height }
+    position = "cursor",
+    width = 0.55, -- 0..1 ratio of editor columns, or fixed integer columns
+    height = 0.60, -- 0..1 ratio of editor lines, or fixed integer total rows
+    min_width = 50,
+    max_width = 110,
+    min_height = 14,
+    max_height = 42,
+    input_height = 3,
+    border = "rounded",
+    zindex = 60,
+    start_insert = true,
+    show_reasoning = true,
+    show_tool_calls = true,
+    show_context_preview = true,
+    context_preview_lines = 8,
+  },
+}
+
+local VALID_POSITIONS = {
+  cursor = true,
+  center = true,
+  right = true,
+  left = true,
+  top = true,
+  bottom = true,
+}
+
+local function deep_copy(tbl)
+  if type(tbl) ~= "table" then
+    return tbl
+  end
+  local copy = {}
+  for k, v in pairs(tbl) do
+    copy[k] = deep_copy(v)
+  end
+  return copy
+end
+
+local function is_list(t)
+  if type(t) ~= "table" then
+    return false
+  end
+  local count = 0
+  for k, _ in pairs(t) do
+    if type(k) ~= "number" or k < 1 or math.floor(k) ~= k then
+      return false
+    end
+    count = count + 1
+  end
+  return count == #t and count > 0
+end
+
+local function deep_merge(base, override)
+  if type(override) ~= "table" then
+    return override
+  end
+  if type(base) ~= "table" or is_list(override) then
+    return deep_copy(override)
+  end
+  local result = deep_copy(base)
+  for k, v in pairs(override) do
+    if type(v) == "table" and type(result[k]) == "table" and not is_list(v) and not is_list(result[k]) then
+      result[k] = deep_merge(result[k], v)
+    else
+      result[k] = deep_copy(v)
+    end
+  end
+  return result
+end
+
+M.options = deep_copy(M.defaults)
+
+local function env_get(name)
+  if vim and vim.env and vim.env[name] and vim.env[name] ~= "" then
+    return vim.env[name]
+  end
+  local v = os.getenv(name)
+  if v and v ~= "" then
+    return v
+  end
+  return nil
+end
+
+function M.setup(opts)
+  M.options = deep_merge(M.defaults, opts or {})
+
+  local pos = M.options.ui.position
+  if type(pos) ~= "function" and not VALID_POSITIONS[pos] then
+    M.options.ui.position = "cursor"
+  end
+
+  return M.options
+end
+
+function M.get()
+  return M.options
+end
+
+function M.resolve_api_key(opts)
+  local cfg = opts or M.options
+  local key = cfg.api_key
+  if type(key) == "function" then
+    local ok, resolved = pcall(key)
+    if ok and type(resolved) == "string" and resolved ~= "" then
+      return resolved
+    end
+    return nil
+  end
+  if type(key) == "string" and key ~= "" then
+    return key
+  end
+  return env_get("CHATBOX_API_KEY") or env_get("OPENAI_API_KEY")
+end
+
+function M.resolve_base_url(opts)
+  local cfg = opts or M.options
+  local url = cfg.base_url
+  if type(url) == "function" then
+    local ok, resolved = pcall(url)
+    url = ok and resolved or nil
+  end
+  if type(url) ~= "string" or url == "" then
+    url = env_get("CHATBOX_BASE_URL") or env_get("OPENAI_BASE_URL") or "https://api.openai.com/v1"
+  end
+  return (url:gsub("/+$", ""))
+end
+
+function M.resolve_endpoint(opts)
+  local base = M.resolve_base_url(opts)
+  if base:match("/chat/completions$") then
+    return base
+  end
+  return base .. "/chat/completions"
+end
+
+function M.resolve_model(opts)
+  local cfg = opts or M.options
+  local model = cfg.model
+  if type(model) == "function" then
+    local ok, resolved = pcall(model)
+    model = ok and resolved or nil
+  end
+  if type(model) == "string" and model ~= "" then
+    return model
+  end
+  return env_get("CHATBOX_MODEL") or env_get("OPENAI_MODEL") or "gpt-4o-mini"
+end
+
+return M

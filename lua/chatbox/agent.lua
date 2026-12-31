@@ -1,0 +1,310 @@
+local client = require("chatbox.client")
+local config = require("chatbox.config")
+local tools = require("chatbox.tools")
+
+local M = {}
+
+local DEFAULT_SYSTEM_PROMPT = table.concat({
+  "You are a concise, accurate code Q&A assistant embedded inside Neovim.",
+  "Help the user understand, debug, review, or analyze the selected code and its surrounding codebase.",
+  "You have read-only tools (`read_file`, `list_files`, `grep_search`, `get_diagnostics`, `lsp_query`) to autonomously inspect related definitions, callers, types, diagnostics, and project files.",
+  "Proactively use these tools whenever additional codebase context is needed instead of guessing.",
+  "Never fabricate file contents, symbols, or behavior you have not verified.",
+  "Focus purely on answering questions and explaining clearly in Markdown. Reply in the same language as the user's question.",
+}, "\n")
+
+function M.build_system_prompt(ctx, opts)
+  opts = opts or config.get()
+  local base = (type(opts.system_prompt) == "string" and opts.system_prompt ~= "") and opts.system_prompt
+    or DEFAULT_SYSTEM_PROMPT
+
+  if not ctx then
+    return base
+  end
+
+  local parts = { base, "", "## Current Editor Context" }
+  if ctx.root and ctx.root ~= "" then
+    parts[#parts + 1] = "- Project root: `" .. ctx.root .. "`"
+  end
+  if ctx.relpath and ctx.relpath ~= "" then
+    parts[#parts + 1] = "- File: `" .. ctx.relpath .. "`"
+  end
+  if ctx.filetype and ctx.filetype ~= "" then
+    parts[#parts + 1] = "- Language: `" .. ctx.filetype .. "`"
+  end
+
+  if ctx.has_selection and ctx.text and ctx.text ~= "" then
+    parts[#parts + 1] = string.format("- Selected lines: %d-%d", ctx.start_line or 1, ctx.end_line or 1)
+    parts[#parts + 1] = ""
+    parts[#parts + 1] = "Selected code:"
+    parts[#parts + 1] = "```" .. (ctx.filetype or "")
+    parts[#parts + 1] = ctx.text
+    parts[#parts + 1] = "```"
+  elseif ctx.start_line then
+    parts[#parts + 1] = string.format("- Cursor line: %d (no explicit visual selection)", ctx.start_line)
+  end
+
+  return table.concat(parts, "\n")
+end
+
+--- Create a multi-turn chat session bound to a code context.
+--- `deps` (optional, for testing): `{ client = ..., tools = ... }`
+function M.new_session(ctx, opts, deps)
+  opts = opts or config.get()
+  deps = deps or {}
+  local stream_client = deps.client or client
+  local tool_runner = deps.tools or tools
+
+  local session = {
+    ctx = ctx,
+    opts = opts,
+    messages = {
+      { role = "system", content = M.build_system_prompt(ctx, opts) },
+    },
+    turns = {},
+    busy = false,
+    status_text = "ready",
+    _active_handle = nil,
+    _run_id = 0,
+  }
+
+  local function decode_args_safe(raw)
+    if type(raw) == "table" then
+      return raw
+    end
+    if type(raw) ~= "string" or raw == "" then
+      return {}
+    end
+    local ok, decoded = pcall(vim.json.decode, raw)
+    if ok and type(decoded) == "table" then
+      return decoded
+    end
+    return {}
+  end
+
+  function session:is_busy()
+    return self.busy
+  end
+
+  function session:cancel()
+    self._run_id = self._run_id + 1
+    if self._active_handle and self._active_handle.cancel then
+      self._active_handle.cancel()
+    end
+    self._active_handle = nil
+    if self.busy then
+      self.busy = false
+      self.status_text = "cancelled"
+      local last = self.turns[#self.turns]
+      if last and (last.status == "streaming" or last.status == "running_tools") then
+        last.status = "cancelled"
+      end
+      return true
+    end
+    return false
+  end
+
+  function session:clear()
+    self:cancel()
+    self.messages = {
+      { role = "system", content = M.build_system_prompt(self.ctx, self.opts) },
+    }
+    self.turns = {}
+    self.status_text = "ready"
+  end
+
+  function session:set_context(new_ctx)
+    self.ctx = new_ctx
+    self:clear()
+  end
+
+  function session:ask(prompt, callbacks)
+    callbacks = callbacks or {}
+    local trimmed = (prompt or ""):match("^%s*(.-)%s*$")
+    if trimmed == "" then
+      return false
+    end
+
+    if self.busy then
+      self:cancel()
+    end
+
+    self._run_id = self._run_id + 1
+    local my_run_id = self._run_id
+    self.busy = true
+    self.status_text = "thinking..."
+
+    local turn = {
+      user_text = trimmed,
+      steps = {},
+      error = nil,
+      status = "streaming",
+    }
+    self.turns[#self.turns + 1] = turn
+    self.messages[#self.messages + 1] = {
+      role = "user",
+      content = trimmed,
+    }
+
+    local function notify_update()
+      if callbacks.on_update then
+        callbacks.on_update(self)
+      end
+    end
+
+    notify_update()
+
+    local max_rounds = (self.opts.tools and self.opts.tools.max_rounds) or 8
+    local tool_schemas = tool_runner.get_schemas(self.opts)
+
+    local function run_round(round)
+      if my_run_id ~= self._run_id then
+        return
+      end
+
+      -- If we exceeded max tool rounds, do one final synthesis round without tools.
+      local allow_tools = (#tool_schemas > 0) and (round <= max_rounds)
+      local round_reasoning_step = nil
+      local round_text_step = nil
+
+      turn.status = "streaming"
+      self.status_text = round > 1 and string.format("thinking (step %d)...", round) or "thinking..."
+      notify_update()
+
+      self._active_handle = stream_client.stream({
+        messages = self.messages,
+        tools = allow_tools and tool_schemas or nil,
+        opts = self.opts,
+        on_reasoning = function(_, full_reasoning)
+          if my_run_id ~= self._run_id then
+            return
+          end
+          if not round_reasoning_step then
+            round_reasoning_step = { kind = "reasoning", text = "" }
+            turn.steps[#turn.steps + 1] = round_reasoning_step
+          end
+          round_reasoning_step.text = full_reasoning
+          self.status_text = "reasoning..."
+          notify_update()
+        end,
+        on_content = function(_, full_content)
+          if my_run_id ~= self._run_id then
+            return
+          end
+          if not round_text_step then
+            round_text_step = { kind = "assistant", text = "" }
+            turn.steps[#turn.steps + 1] = round_text_step
+          end
+          round_text_step.text = full_content
+          self.status_text = "streaming..."
+          notify_update()
+        end,
+        on_tool_call_delta = function(tc)
+          if my_run_id ~= self._run_id then
+            return
+          end
+          local fname = tc["function"] and tc["function"].name or ""
+          if fname ~= "" then
+            self.status_text = "preparing " .. fname .. "..."
+            notify_update()
+          end
+        end,
+        on_error = function(err_msg)
+          if my_run_id ~= self._run_id then
+            return
+          end
+          self._active_handle = nil
+          self.busy = false
+          self.status_text = "error"
+          turn.status = "error"
+          turn.error = tostring(err_msg)
+          notify_update()
+          if callbacks.on_error then
+            callbacks.on_error(err_msg, self)
+          end
+        end,
+        on_complete = function(result)
+          if my_run_id ~= self._run_id then
+            return
+          end
+          self._active_handle = nil
+
+          local assistant_msg = {
+            role = "assistant",
+            content = result.content or "",
+          }
+          local tool_calls = result.tool_calls or {}
+          if #tool_calls > 0 then
+            assistant_msg.tool_calls = tool_calls
+          end
+          self.messages[#self.messages + 1] = assistant_msg
+
+          if #tool_calls == 0 then
+            self.busy = false
+            self.status_text = "ready"
+            turn.status = "done"
+            notify_update()
+            if callbacks.on_done then
+              callbacks.on_done(self)
+            end
+            return
+          end
+
+          -- Execute tool calls sequentially and feed results back into the conversation.
+          turn.status = "running_tools"
+          local function run_tool_at(idx)
+            if my_run_id ~= self._run_id then
+              return
+            end
+            if idx > #tool_calls then
+              run_round(round + 1)
+              return
+            end
+
+            local tc = tool_calls[idx]
+            local fn = tc["function"] or {}
+            local name = fn.name or "unknown"
+            local parsed_args = decode_args_safe(fn.arguments)
+            local label = tool_runner.format_call_label(name, parsed_args)
+
+            local step = {
+              kind = "tool",
+              id = tc.id,
+              name = name,
+              label = label,
+              summary = "",
+              status = "running",
+            }
+            turn.steps[#turn.steps + 1] = step
+            self.status_text = "running " .. name .. "..."
+            notify_update()
+
+            tool_runner.execute(name, fn.arguments, self.ctx, self.opts, function(output, summary)
+              if my_run_id ~= self._run_id then
+                return
+              end
+              step.summary = summary or "ok"
+              step.status = (tostring(output):sub(1, 6) == "Error:") and "error" or "done"
+              self.messages[#self.messages + 1] = {
+                role = "tool",
+                tool_call_id = tc.id,
+                content = tostring(output or ""),
+              }
+              notify_update()
+              run_tool_at(idx + 1)
+            end)
+          end
+
+          run_tool_at(1)
+        end,
+      })
+    end
+
+    run_round(1)
+    return true
+  end
+
+  return session
+end
+
+return M

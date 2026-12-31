@@ -1,0 +1,147 @@
+local agent = require("chatbox.agent")
+local config = require("chatbox.config")
+local context = require("chatbox.context")
+local ui = require("chatbox.ui")
+
+local M = {}
+
+local state = {
+  initialized = false,
+  ui = nil,
+  session = nil,
+  mapped_lhs = nil,
+}
+
+local function ensure_ui()
+  if not state.ui then
+    state.ui = ui.new()
+  end
+  return state.ui
+end
+
+local function register_visual_keymap(opts)
+  if state.mapped_lhs then
+    pcall(vim.keymap.del, "x", state.mapped_lhs)
+    state.mapped_lhs = nil
+  end
+  if type(opts.keymap) == "string" and opts.keymap ~= "" then
+    vim.keymap.set("x", opts.keymap, function()
+      M.open_visual()
+    end, {
+      silent = true,
+      nowait = true,
+      desc = "Ask AI about selection (Chatbox)",
+    })
+    state.mapped_lhs = opts.keymap
+  end
+end
+
+function M.setup(opts)
+  local merged = config.setup(opts)
+  ui.setup_highlights()
+
+  vim.api.nvim_create_autocmd("ColorScheme", {
+    group = vim.api.nvim_create_augroup("ChatboxHighlights", { clear = true }),
+    callback = function()
+      ui.setup_highlights()
+    end,
+  })
+
+  register_visual_keymap(merged)
+  state.initialized = true
+  return merged
+end
+
+--- Capture the active visual selection and open the floating chatbox.
+function M.open_visual()
+  local opts = config.get()
+  local ctx = context.capture_visual()
+  state.session = agent.new_session(ctx, opts)
+  ensure_ui():open(state.session, opts)
+end
+
+--- Open chatbox for the current buffer (normal mode) or with an optional initial prompt.
+function M.open(open_opts)
+  open_opts = open_opts or {}
+  local opts = config.get()
+  local ctx = open_opts.ctx or context.capture_buffer()
+  state.session = agent.new_session(ctx, opts)
+  local view = ensure_ui()
+  view:open(state.session, opts)
+
+  if type(open_opts.prompt) == "string" and open_opts.prompt ~= "" then
+    vim.cmd("stopinsert")
+    state.session:ask(open_opts.prompt, {
+      on_update = function()
+        view:render()
+      end,
+      on_done = function()
+        view:render()
+      end,
+      on_error = function()
+        view:render()
+      end,
+    })
+  end
+end
+
+--- Toggle the chatbox floating windows, preserving the previous conversation if one exists.
+function M.toggle()
+  local view = ensure_ui()
+  if view:is_open() then
+    view:close()
+    return
+  end
+  local opts = config.get()
+  if not state.session then
+    local ctx = context.capture_buffer()
+    state.session = agent.new_session(ctx, opts)
+  end
+  view:open(state.session, opts)
+end
+
+function M.close()
+  if state.ui then
+    state.ui:close()
+  end
+end
+
+function M.clear()
+  if state.ui then
+    state.ui:clear()
+  elseif state.session then
+    state.session:clear()
+  end
+end
+
+function M.cancel()
+  if state.ui then
+    state.ui:cancel()
+  elseif state.session then
+    state.session:cancel()
+  end
+end
+
+function M.ask(prompt)
+  if type(prompt) ~= "string" or prompt:match("^%s*$") then
+    return
+  end
+  local view = ensure_ui()
+  if not state.session or not view:is_open() then
+    M.open({ prompt = prompt })
+    return
+  end
+  state.session:ask(prompt, {
+    on_update = function()
+      view:render()
+    end,
+    on_done = function()
+      view:render()
+    end,
+    on_error = function()
+      view:render()
+    end,
+  })
+end
+
+return M
