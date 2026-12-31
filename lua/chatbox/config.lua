@@ -9,7 +9,8 @@ M.defaults = {
   headers = {}, -- Extra HTTP headers table, e.g. { ["HTTP-Referer"] = "..." }
   extra_body = {}, -- Extra JSON fields merged into the request payload
   timeout_ms = 120000,
-  system_prompt = nil, -- Optional custom system prompt override
+  system_prompt = nil, -- Optional full system prompt override
+  global_prompt = nil, -- Optional extra instructions injected into every session (string | string[] | function(ctx); falls back to CHATBOX_GLOBAL_PROMPT)
 
   -- Trigger keymap in visual mode (set to false or nil to disable)
   keymap = "a",
@@ -244,6 +245,44 @@ function M.resolve_model(opts)
     return model
   end
   return env_get("CHATBOX_MODEL") or "gpt-4o-mini"
+end
+
+function M.resolve_global_prompt(opts, ctx)
+  local cfg = opts or M.options
+  local gp = cfg.global_prompt
+  if type(gp) == "function" then
+    local ok, resolved = pcall(gp, ctx)
+    gp = ok and resolved or nil
+  end
+  if type(gp) == "table" then
+    local parts = {}
+    for _, item in ipairs(gp) do
+      if type(item) == "string" then
+        local trimmed = item:match("^%s*(.-)%s*$")
+        if trimmed ~= "" then
+          parts[#parts + 1] = trimmed
+        end
+      end
+    end
+    if #parts > 0 then
+      return table.concat(parts, "\n")
+    end
+    return nil
+  end
+  if type(gp) == "string" then
+    local trimmed = gp:match("^%s*(.-)%s*$")
+    if trimmed ~= "" then
+      return trimmed
+    end
+  end
+  local from_env = env_get("CHATBOX_GLOBAL_PROMPT")
+  if type(from_env) == "string" then
+    local trimmed = from_env:match("^%s*(.-)%s*$")
+    if trimmed ~= "" then
+      return trimmed
+    end
+  end
+  return nil
 end
 
 return M

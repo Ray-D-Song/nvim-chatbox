@@ -48,15 +48,21 @@ function M.build_system_prompt(ctx, opts)
   local base = (type(opts.system_prompt) == "string" and opts.system_prompt ~= "") and opts.system_prompt
     or DEFAULT_SYSTEM_PROMPT
 
-  if not ctx then
-    return base
+  local sections = { base }
+
+  local global_prompt = config.resolve_global_prompt(opts, ctx)
+  if global_prompt and global_prompt ~= "" then
+    sections[#sections + 1] = "## Global Instructions\n" .. global_prompt
   end
 
-  local block = M.format_context_block(ctx)
-  if block == "" then
-    return base
+  if ctx then
+    local block = M.format_context_block(ctx)
+    if block ~= "" then
+      sections[#sections + 1] = "## Current Editor Context\n" .. block
+    end
   end
-  return base .. "\n\n## Current Editor Context\n" .. block
+
+  return table.concat(sections, "\n\n")
 end
 
 local function context_fingerprint(ctx)
@@ -409,6 +415,10 @@ function M.restore_session(record, opts, deps)
   session._initial_ctx = (type(record.initial_ctx) == "table" and record.initial_ctx) or ctx
   if type(record.messages) == "table" and #record.messages > 0 then
     session.messages = record.messages
+    -- Refresh system prompt so updated global_prompt instructions also apply to restored sessions.
+    if session.messages[1] and session.messages[1].role == "system" then
+      session.messages[1].content = M.build_system_prompt(session._initial_ctx, opts)
+    end
   end
   if type(record.turns) == "table" then
     session.turns = record.turns

@@ -411,6 +411,28 @@ test("config defaults and endpoint normalization", function()
   assert_eq(config.resolve_api_key(env_opts), nil)
   vim.env.OPENAI_API_KEY, vim.env.OPENAI_BASE_URL, vim.env.OPENAI_MODEL = nil, nil, nil
   vim.env.CHATBOX_BASE_URL, vim.env.CHATBOX_MODEL = nil, nil
+
+  -- Verify global_prompt resolution (string, list, function, and CHATBOX_GLOBAL_PROMPT)
+  local agent_mod = require("chatbox.agent")
+  local gp_str_opts = config.setup({ global_prompt = "回答尽可能简约，不要发散" })
+  local sp1 = agent_mod.build_system_prompt({ relpath = "a.lua" }, gp_str_opts)
+  assert_true(sp1:find("## Global Instructions", 1, true) and sp1:find("回答尽可能简约，不要发散", 1, true), sp1)
+  assert_true(sp1:find("read_file", 1, true), "global_prompt must preserve built-in tool instructions")
+
+  local gp_list_opts = config.setup({ global_prompt = { "Be concise.", "No filler." } })
+  assert_eq(config.resolve_global_prompt(gp_list_opts), "Be concise.\nNo filler.")
+
+  local gp_fn_opts = config.setup({
+    global_prompt = function(ctx)
+      return "Lang: " .. (ctx and ctx.filetype or "unknown")
+    end,
+  })
+  assert_eq(config.resolve_global_prompt(gp_fn_opts, { filetype = "lua" }), "Lang: lua")
+
+  vim.env.CHATBOX_GLOBAL_PROMPT = "Env global instruction"
+  local gp_env_opts = config.setup({})
+  assert_eq(config.resolve_global_prompt(gp_env_opts), "Env global instruction")
+  vim.env.CHATBOX_GLOBAL_PROMPT = nil
 end)
 
 -- ============================================================================

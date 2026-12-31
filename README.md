@@ -54,7 +54,8 @@ require("chatbox").setup({
   headers = {},         -- Extra HTTP headers (e.g. OpenRouter HTTP-Referer / X-Title)
   extra_body = {},      -- Extra request body fields (e.g. temperature, max_tokens)
   timeout_ms = 120000,
-  system_prompt = nil,  -- Optional custom system prompt
+  system_prompt = nil,  -- Optional full system prompt override
+  global_prompt = nil,  -- Extra instructions injected into every session (string | string[] | function(ctx); falls back to CHATBOX_GLOBAL_PROMPT)
 
   -- Visual mode trigger keymap (set to false to disable)
   keymap = "a",
