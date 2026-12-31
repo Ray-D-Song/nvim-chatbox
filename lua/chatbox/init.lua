@@ -19,20 +19,55 @@ local function ensure_ui()
   return state.ui
 end
 
+local function bind_buffer_visual_keymap(bufnr, lhs)
+  if not (bufnr and vim.api.nvim_buf_is_valid(bufnr)) then
+    return
+  end
+  if vim.bo[bufnr].buftype == "nofile" or vim.bo[bufnr].buftype == "terminal" then
+    return
+  end
+  pcall(vim.keymap.set, "x", lhs, function()
+    M.open_visual()
+  end, {
+    buffer = bufnr,
+    silent = true,
+    nowait = true,
+    desc = "Ask AI about selection (Chatbox)",
+  })
+end
+
 local function register_visual_keymap(opts)
   if state.mapped_lhs then
     pcall(vim.keymap.del, "x", state.mapped_lhs)
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.api.nvim_buf_is_valid(buf) then
+        pcall(vim.keymap.del, "x", state.mapped_lhs, { buffer = buf })
+      end
+    end
     state.mapped_lhs = nil
   end
+
+  local group = vim.api.nvim_create_augroup("ChatboxKeymap", { clear = true })
   if type(opts.keymap) == "string" and opts.keymap ~= "" then
-    vim.keymap.set("x", opts.keymap, function()
+    local lhs = opts.keymap
+    vim.keymap.set("x", lhs, function()
       M.open_visual()
     end, {
       silent = true,
       nowait = true,
       desc = "Ask AI about selection (Chatbox)",
     })
-    state.mapped_lhs = opts.keymap
+    -- Buffer-local <nowait> ensures instant trigger even when global prefixes (like Neovim's `an`/`a%`) exist.
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+      bind_buffer_visual_keymap(buf, lhs)
+    end
+    vim.api.nvim_create_autocmd({ "BufEnter", "BufWinEnter" }, {
+      group = group,
+      callback = function(ev)
+        bind_buffer_visual_keymap(ev.buf, lhs)
+      end,
+    })
+    state.mapped_lhs = lhs
   end
 end
 

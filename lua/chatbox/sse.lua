@@ -83,8 +83,104 @@ function M.new(opts)
     end
   end
 
+  local function set_tool_call_final(idx, id, name, arguments)
+    local entry = self.tool_calls_by_index[idx]
+    if not entry then
+      entry = {
+        id = "",
+        type = "function",
+        ["function"] = {
+          name = "",
+          arguments = "",
+        },
+      }
+      self.tool_calls_by_index[idx] = entry
+      self.tool_call_order[#self.tool_call_order + 1] = idx
+    end
+    if type(id) == "string" and id ~= "" then
+      entry.id = id
+    end
+    if type(name) == "string" and name ~= "" then
+      entry["function"].name = name
+    end
+    if type(arguments) == "string" then
+      entry["function"].arguments = arguments
+    end
+    if opts.on_tool_call_delta then
+      opts.on_tool_call_delta(entry)
+    end
+  end
+
+  local function handle_responses_event(obj)
+    local etype = obj.type
+    if etype == "response.output_text.delta" then
+      if type(obj.delta) == "string" and obj.delta ~= "" then
+        self.content = self.content .. obj.delta
+        if opts.on_content then
+          opts.on_content(obj.delta, self.content)
+        end
+      end
+      return true
+    elseif etype == "response.reasoning_summary_text.delta" then
+      if type(obj.delta) == "string" and obj.delta ~= "" then
+        self.reasoning = self.reasoning .. obj.delta
+        if opts.on_reasoning then
+          opts.on_reasoning(obj.delta, self.reasoning)
+        end
+      end
+      return true
+    elseif etype == "response.output_item.added" then
+      local item = obj.item
+      if type(item) == "table" and item.type == "function_call" then
+        local idx = obj.output_index or #self.tool_call_order
+        set_tool_call_final(idx, item.call_id or item.id or "", item.name or "", item.arguments or "")
+      end
+      return true
+    elseif etype == "response.function_call_arguments.delta" then
+      if type(obj.delta) == "string" and obj.delta ~= "" then
+        local idx = obj.output_index or math.max(0, #self.tool_call_order - 1)
+        record_tool_call_delta({
+          index = idx,
+          ["function"] = { arguments = obj.delta },
+        })
+      end
+      return true
+    elseif etype == "response.output_item.done" then
+      local item = obj.item
+      if type(item) == "table" and item.type == "function_call" then
+        local idx = obj.output_index or math.max(0, #self.tool_call_order - 1)
+        set_tool_call_final(idx, item.call_id or item.id or "", item.name or "", item.arguments or "{}")
+      end
+      return true
+    elseif etype == "response.completed" then
+      self.done = true
+      self.finish_reason = "stop"
+      return true
+    elseif etype == "response.failed" then
+      local err = obj.response and obj.response.error
+      local msg = (type(err) == "table" and err.message) or "Response failed"
+      self.error_message = tostring(msg)
+      if opts.on_error then
+        opts.on_error(self.error_message)
+      end
+      return true
+    elseif etype == "error" then
+      local msg = obj.message or (type(obj.error) == "table" and obj.error.message) or "Stream error"
+      self.error_message = tostring(msg)
+      if opts.on_error then
+        opts.on_error(self.error_message)
+      end
+      return true
+    end
+    return false
+  end
+
   local function handle_payload_object(obj)
     if type(obj) ~= "table" then
+      return
+    end
+
+    if type(obj.type) == "string" and handle_responses_event(obj) then
       return
     end
 

@@ -368,6 +368,22 @@ function M.new()
     return string.format(" Chatbox%s · %s%s ", loc, model, badge)
   end
 
+  local function build_footer(width)
+    local full = " <CR> Send · <C-j> Newline · <C-c> Stop · y Copy · <Tab> Switch · q Close "
+    if not width or width >= #full then
+      return full
+    end
+    local medium = " <CR> Send · <C-c> Stop · y Copy · <Tab> Switch · q Close "
+    if width >= #medium then
+      return medium
+    end
+    local compact = " <CR> Send · <Tab> Switch · q Close "
+    if width >= #compact then
+      return compact
+    end
+    return " <CR> Send · q Close "
+  end
+
   local function update_titles()
     if not is_valid_win(self.out_win) then
       return
@@ -381,7 +397,8 @@ function M.new()
       title_pos = "left",
     }
     if vim.fn.has("nvim-0.10") == 1 then
-      cfg.footer = " <CR> Send · <C-j> Newline · <C-c> Stop · y Copy · <Tab> Switch · q Close "
+      local win_w = vim.api.nvim_win_get_width(self.out_win)
+      cfg.footer = build_footer(win_w)
       cfg.footer_pos = "right"
     end
     pcall(vim.api.nvim_win_set_config, self.out_win, cfg)
@@ -662,7 +679,7 @@ function M.new()
       out_cfg.title = build_title()
       out_cfg.title_pos = "left"
       if vim.fn.has("nvim-0.10") == 1 then
-        out_cfg.footer = " <CR> Send · <C-j> Newline · <C-c> Stop · y Copy · <Tab> Switch · q Close "
+        out_cfg.footer = build_footer(layout.output.width)
         out_cfg.footer_pos = "right"
       end
     end

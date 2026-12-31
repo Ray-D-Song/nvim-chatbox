@@ -182,8 +182,8 @@ function M.capture_visual()
   local anchor = get_screen_anchor(winid, end_line)
 
   if in_visual then
-    local esc = vim.api.nvim_replace_termcodes("<Esc>", true, false, true)
-    vim.api.nvim_feedkeys(esc, "nx", false)
+    -- Exit visual mode synchronously without draining pending user typeahead into the source buffer.
+    vim.cmd("silent! normal! \27")
   end
 
   return {

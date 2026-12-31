@@ -2,9 +2,10 @@ local M = {}
 
 M.defaults = {
   -- OpenAI-compatible API settings
-  base_url = nil, -- Falls back to CHATBOX_BASE_URL -> OPENAI_BASE_URL -> https://api.openai.com/v1
-  api_key = nil, -- String or function(); falls back to CHATBOX_API_KEY -> OPENAI_API_KEY
-  model = nil, -- Falls back to CHATBOX_MODEL -> OPENAI_MODEL -> gpt-4o-mini
+  base_url = nil, -- Falls back to CHATBOX_BASE_URL -> https://api.openai.com/v1
+  api_key = nil, -- String or function(); falls back to CHATBOX_API_KEY
+  model = nil, -- Falls back to CHATBOX_MODEL -> gpt-4o-mini
+  api_mode = "auto", -- "auto" | "chat_completions" | "responses"
   headers = {}, -- Extra HTTP headers table, e.g. { ["HTTP-Referer"] = "..." }
   extra_body = {}, -- Extra JSON fields merged into the request payload
   timeout_ms = 120000,
@@ -174,7 +175,7 @@ function M.resolve_api_key(opts)
   if type(key) == "string" and key ~= "" then
     return key
   end
-  return env_get("CHATBOX_API_KEY") or env_get("OPENAI_API_KEY")
+  return env_get("CHATBOX_API_KEY")
 end
 
 function M.resolve_base_url(opts)
@@ -185,7 +186,7 @@ function M.resolve_base_url(opts)
     url = ok and resolved or nil
   end
   if type(url) ~= "string" or url == "" then
-    url = env_get("CHATBOX_BASE_URL") or env_get("OPENAI_BASE_URL") or "https://api.openai.com/v1"
+    url = env_get("CHATBOX_BASE_URL") or "https://api.openai.com/v1"
   end
   return (url:gsub("/+$", ""))
 end
@@ -195,7 +196,21 @@ function M.resolve_endpoint(opts)
   if base:match("/chat/completions$") then
     return base
   end
+  if base:match("/responses$") then
+    return (base:gsub("/responses$", "/chat/completions"))
+  end
   return base .. "/chat/completions"
+end
+
+function M.resolve_responses_endpoint(opts)
+  local base = M.resolve_base_url(opts)
+  if base:match("/responses$") then
+    return base
+  end
+  if base:match("/chat/completions$") then
+    return (base:gsub("/chat/completions$", "/responses"))
+  end
+  return base .. "/responses"
 end
 
 function M.resolve_model(opts)
@@ -208,7 +223,7 @@ function M.resolve_model(opts)
   if type(model) == "string" and model ~= "" then
     return model
   end
-  return env_get("CHATBOX_MODEL") or env_get("OPENAI_MODEL") or "gpt-4o-mini"
+  return env_get("CHATBOX_MODEL") or "gpt-4o-mini"
 end
 
 return M

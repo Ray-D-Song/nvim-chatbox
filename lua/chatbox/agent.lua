@@ -64,6 +64,7 @@ function M.new_session(ctx, opts, deps)
     turns = {},
     busy = false,
     status_text = "ready",
+    api_mode = opts.api_mode or "auto",
     _active_handle = nil,
     _run_id = 0,
   }
@@ -175,6 +176,10 @@ function M.new_session(ctx, opts, deps)
         messages = self.messages,
         tools = allow_tools and tool_schemas or nil,
         opts = self.opts,
+        api_mode = self.api_mode,
+        on_mode_switch = function(new_mode)
+          self.api_mode = new_mode
+        end,
         on_reasoning = function(_, full_reasoning)
           if my_run_id ~= self._run_id then
             return

@@ -79,19 +79,94 @@ local function schedule_wrap(fn)
   return fn
 end
 
---- Stream a chat completion request to an OpenAI-compatible endpoint using curl.
---- `params`:
----   messages: list of OpenAI message tables
----   tools: optional list of OpenAI tool definitions
----   opts: optional config override (defaults to config.get())
----   on_content(delta, full)
----   on_reasoning(delta, full)
----   on_tool_call_delta(tool_call)
----   on_complete(result)
----   on_error(err_msg)
-function M.stream(params)
+local function build_responses_payload(messages, tools_list, model, opts)
+  local instructions = nil
+  local input = {}
+
+  for _, msg in ipairs(messages or {}) do
+    if msg.role == "system" and not instructions then
+      instructions = msg.content or ""
+    elseif msg.role == "user" then
+      input[#input + 1] = {
+        role = "user",
+        content = msg.content or "",
+      }
+    elseif msg.role == "assistant" then
+      if type(msg.content) == "string" and msg.content ~= "" then
+        input[#input + 1] = {
+          role = "assistant",
+          content = msg.content,
+        }
+      end
+      if type(msg.tool_calls) == "table" then
+        for _, tc in ipairs(msg.tool_calls) do
+          local fn = tc["function"] or {}
+          input[#input + 1] = {
+            type = "function_call",
+            call_id = tc.id,
+            name = fn.name or "",
+            arguments = (type(fn.arguments) == "string" and fn.arguments ~= "") and fn.arguments or "{}",
+          }
+        end
+      end
+    elseif msg.role == "tool" then
+      input[#input + 1] = {
+        type = "function_call_output",
+        call_id = msg.tool_call_id,
+        output = tostring(msg.content or ""),
+      }
+    end
+  end
+
+  local payload = {
+    model = model,
+    input = input,
+    stream = true,
+  }
+  if instructions and instructions ~= "" then
+    payload.instructions = instructions
+  end
+
+  if type(tools_list) == "table" and #tools_list > 0 then
+    local resp_tools = {}
+    for _, t in ipairs(tools_list) do
+      local fn = t["function"] or {}
+      resp_tools[#resp_tools + 1] = {
+        type = "function",
+        name = fn.name,
+        description = fn.description,
+        parameters = fn.parameters,
+        strict = false,
+      }
+    end
+    payload.tools = resp_tools
+    payload.tool_choice = "auto"
+  end
+
+  if type(opts.extra_body) == "table" then
+    for k, v in pairs(opts.extra_body) do
+      if payload[k] == nil then
+        payload[k] = v
+      end
+    end
+  end
+
+  return payload
+end
+
+local function should_fallback_to_responses(http_status, err_msg)
+  if http_status ~= 400 or type(err_msg) ~= "string" then
+    return false
+  end
+  local lower = err_msg:lower()
+  return lower:find("/v1/responses", 1, true) ~= nil
+    or (lower:find("reasoning_effort", 1, true) ~= nil and lower:find("tools", 1, true) ~= nil)
+end
+
+local function run_stream_once(params, mode)
   local opts = params.opts or config.get()
-  local endpoint = config.resolve_endpoint(opts)
+  local use_responses = (mode == "responses")
+  local endpoint = use_responses and config.resolve_responses_endpoint(opts) or config.resolve_endpoint(opts)
   local model = config.resolve_model(opts)
 
   local on_content = schedule_wrap(params.on_content)
@@ -100,21 +175,24 @@ function M.stream(params)
   local on_complete = schedule_wrap(params.on_complete)
   local on_error = schedule_wrap(params.on_error)
 
-  local payload = {
-    model = model,
-    messages = params.messages,
-    stream = true,
-  }
-
-  if type(params.tools) == "table" and #params.tools > 0 then
-    payload.tools = params.tools
-    payload.tool_choice = "auto"
-  end
-
-  if type(opts.extra_body) == "table" then
-    for k, v in pairs(opts.extra_body) do
-      if payload[k] == nil then
-        payload[k] = v
+  local payload
+  if use_responses then
+    payload = build_responses_payload(params.messages, params.tools, model, opts)
+  else
+    payload = {
+      model = model,
+      messages = params.messages,
+      stream = true,
+    }
+    if type(params.tools) == "table" and #params.tools > 0 then
+      payload.tools = params.tools
+      payload.tool_choice = "auto"
+    end
+    if type(opts.extra_body) == "table" then
+      for k, v in pairs(opts.extra_body) do
+        if payload[k] == nil then
+          payload[k] = v
+        end
       end
     end
   end
@@ -254,6 +332,12 @@ function M.stream(params)
     end
 
     if result.error and result.error ~= "" then
+      if not use_responses and params._allow_responses_fallback and should_fallback_to_responses(http_status, result.error) then
+        if params._on_fallback_responses then
+          params._on_fallback_responses()
+          return
+        end
+      end
       local prefix = http_status and http_status >= 400 and (string.format("HTTP %d: ", http_status)) or ""
       if on_error then
         on_error(prefix .. result.error)
@@ -350,6 +434,58 @@ function M.stream(params)
     end,
     is_active = function()
       return active and not cancelled
+    end,
+  }
+end
+
+--- Stream a request to an OpenAI-compatible endpoint (/chat/completions or /responses).
+--- In `api_mode = "auto"`, transparently switches to /responses if the model reports a
+--- Chat Completions tools + reasoning_effort conflict.
+function M.stream(params)
+  local opts = params.opts or config.get()
+  local requested_mode = params.api_mode or opts.api_mode or "auto"
+  local base_url = config.resolve_base_url(opts)
+
+  local initial_mode = "chat_completions"
+  if requested_mode == "responses" or base_url:match("/responses$") then
+    initial_mode = "responses"
+  end
+
+  local allow_fallback = (requested_mode == "auto" and initial_mode == "chat_completions")
+  local cancelled = false
+  local current_handle = nil
+
+  local wrapper_params = {}
+  for k, v in pairs(params) do
+    wrapper_params[k] = v
+  end
+  wrapper_params._allow_responses_fallback = allow_fallback
+  wrapper_params._on_fallback_responses = schedule_wrap(function()
+    if cancelled then
+      return
+    end
+    if params.on_mode_switch then
+      params.on_mode_switch("responses")
+    end
+    local retry_params = {}
+    for k, v in pairs(params) do
+      retry_params[k] = v
+    end
+    retry_params._allow_responses_fallback = false
+    current_handle = run_stream_once(retry_params, "responses")
+  end)
+
+  current_handle = run_stream_once(wrapper_params, initial_mode)
+
+  return {
+    cancel = function()
+      cancelled = true
+      if current_handle and current_handle.cancel then
+        current_handle.cancel()
+      end
+    end,
+    is_active = function()
+      return not cancelled and current_handle ~= nil and current_handle.is_active()
     end,
   }
 end

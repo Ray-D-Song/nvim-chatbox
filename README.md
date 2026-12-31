@@ -1,12 +1,14 @@
 # nvim-chatbox
 
-A pure-Lua Neovim plugin for asking an AI assistant questions about selected code in a floating chatbox — powered by OpenAI-compatible SSE streaming and read-only codebase exploration tools.
+A pure-Lua Neovim plugin for asking an AI assistant questions about selected code in a floating chatbox — powered by OpenAI-compatible SSE streaming (`/chat/completions` and `/responses`) and read-only codebase exploration tools.
+
+![nvim-chatbox demo](imgs/demo.png)
 
 ## Features
 
 - **100% Pure Lua** — zero third-party Lua plugin dependencies (uses Neovim's built-in API + `curl` for SSE streaming).
 - **Select & Ask** — visually select code (`v`, `V`, or `<C-v>`) and press `a` (configurable) to pop up the floating chatbox right away.
-- **OpenAI-Compatible SSE Streaming** — works with OpenAI, DeepSeek (including `reasoning_content`), OpenRouter, Ollama, vLLM, and any `/v1/chat/completions` endpoint.
+- **OpenAI-Compatible SSE Streaming** — supports `/v1/chat/completions` and `/v1/responses` (with automatic fallback when a reasoning model requires `/v1/responses` for tool calls), working with OpenAI, DeepSeek (including `reasoning_content`), OpenRouter, Ollama, vLLM, and compatible gateways.
 - **Dual-Pane Floating UI** — top Markdown output pane with live streaming + bottom input pane for multi-turn follow-up questions.
 - **Configurable Positioning** — `"cursor"` (near selected code), `"center"`, `"right"`, `"left"`, `"top"`, `"bottom"`, or a custom layout function.
 - **Autonomous Read-Only Codebase Agent** — equips the AI with safe, workspace-sandboxed read-only tools so it can inspect related code before answering:
@@ -30,8 +32,7 @@ A pure-Lua Neovim plugin for asking an AI assistant questions about selected cod
 {
   "Ray-D-Song/nvim-chatbox",
   opts = {
-    -- Defaults read CHATBOX_API_KEY / OPENAI_API_KEY,
-    -- CHATBOX_BASE_URL / OPENAI_BASE_URL, and CHATBOX_MODEL / OPENAI_MODEL.
+    -- Defaults read CHATBOX_API_KEY, CHATBOX_BASE_URL, and CHATBOX_MODEL.
     -- model = "gpt-4o-mini",
     ui = {
       position = "cursor", -- "cursor" | "center" | "right" | "left" | "top" | "bottom" | function
@@ -45,9 +46,10 @@ A pure-Lua Neovim plugin for asking an AI assistant questions about selected cod
 ```lua
 require("chatbox").setup({
   -- OpenAI-compatible API settings
-  base_url = nil,       -- CHATBOX_BASE_URL -> OPENAI_BASE_URL -> "https://api.openai.com/v1"
-  api_key = nil,        -- string or function(); CHATBOX_API_KEY -> OPENAI_API_KEY
-  model = nil,          -- CHATBOX_MODEL -> OPENAI_MODEL -> "gpt-4o-mini"
+  base_url = nil,       -- CHATBOX_BASE_URL -> "https://api.openai.com/v1"
+  api_key = nil,        -- string or function(); CHATBOX_API_KEY
+  model = nil,          -- CHATBOX_MODEL -> "gpt-4o-mini"
+  api_mode = "auto",    -- "auto" | "chat_completions" | "responses"
   headers = {},         -- Extra HTTP headers (e.g. OpenRouter HTTP-Referer / X-Title)
   extra_body = {},      -- Extra request body fields (e.g. temperature, max_tokens)
   timeout_ms = 120000,

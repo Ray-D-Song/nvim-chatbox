@@ -395,6 +395,22 @@ test("config defaults and endpoint normalization", function()
 
   local direct = config.setup({ base_url = "http://localhost:11434/v1/chat/completions" })
   assert_eq(config.resolve_endpoint(direct), "http://localhost:11434/v1/chat/completions")
+
+  -- Verify CHATBOX_* env vars are used and OPENAI_* env vars are ignored
+  vim.env.OPENAI_API_KEY = "should-not-be-used"
+  vim.env.OPENAI_BASE_URL = "https://ignored.example/v1"
+  vim.env.OPENAI_MODEL = "ignored-model"
+  vim.env.CHATBOX_API_KEY = "cb-key"
+  vim.env.CHATBOX_BASE_URL = "https://chatbox.example/v1"
+  vim.env.CHATBOX_MODEL = "cb-model"
+  local env_opts = config.setup({})
+  assert_eq(config.resolve_api_key(env_opts), "cb-key")
+  assert_eq(config.resolve_endpoint(env_opts), "https://chatbox.example/v1/chat/completions")
+  assert_eq(config.resolve_model(env_opts), "cb-model")
+  vim.env.CHATBOX_API_KEY = nil
+  assert_eq(config.resolve_api_key(env_opts), nil)
+  vim.env.OPENAI_API_KEY, vim.env.OPENAI_BASE_URL, vim.env.OPENAI_MODEL = nil, nil, nil
+  vim.env.CHATBOX_BASE_URL, vim.env.CHATBOX_MODEL = nil, nil
 end)
 
 -- ============================================================================
@@ -474,6 +490,33 @@ test("sse parser normalizes empty tool_call arguments to '{}'", function()
   parser:finish()
   local res = parser:get_result()
   assert_eq(res.tool_calls[1]["function"].arguments, "{}")
+end)
+
+test("sse parser supports OpenAI /v1/responses streaming events and function_call items", function()
+  local parser = sse.new()
+  local stream = table.concat({
+    'event: response.reasoning_summary_text.delta\n',
+    'data: {"type":"response.reasoning_summary_text.delta","delta":"Checking helper."}\n\n',
+    'event: response.output_item.added\n',
+    'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"call_r1","name":"read_file","arguments":""}}\n\n',
+    'event: response.function_call_arguments.delta\n',
+    'data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\\"path\\":\\"helper.lua\\"}"}\n\n',
+    'event: response.output_item.done\n',
+    'data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"call_r1","name":"read_file","arguments":"{\\"path\\":\\"helper.lua\\"}"}}\n\n',
+    'event: response.output_text.delta\n',
+    'data: {"type":"response.output_text.delta","delta":"Done!"}\n\n',
+    'event: response.completed\n',
+    'data: {"type":"response.completed"}\n\n',
+  })
+  parser:feed(stream)
+  parser:finish()
+  local res = parser:get_result()
+  assert_eq(res.reasoning, "Checking helper.")
+  assert_eq(res.content, "Done!")
+  assert_eq(#res.tool_calls, 1)
+  assert_eq(res.tool_calls[1].id, "call_r1")
+  assert_eq(res.tool_calls[1]["function"].name, "read_file")
+  assert_eq(res.tool_calls[1]["function"].arguments, '{"path":"helper.lua"}')
 end)
 
 test("sse parser captures plain JSON error responses", function()
