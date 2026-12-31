@@ -63,8 +63,21 @@ M.defaults = {
     },
   },
 
-  -- Floating UI appearance and placement
+  -- Session persistence
+  storage = {
+    enabled = true,
+    dir = nil, -- Defaults to vim.fn.stdpath("data") .. "/chatbox/sessions"
+    max_sessions = 50,
+  },
+
+  -- UI appearance and layout
   ui = {
+    -- "sidebar" (docked on far right) | "float" (floating windows)
+    layout = "sidebar",
+    sidebar_width = 0.36, -- 0..1 ratio of editor columns, or fixed integer columns
+    sidebar_min_width = 44,
+    sidebar_max_width = 84,
+    -- Float-only options (used when ui.layout == "float"):
     -- "cursor" | "center" | "right" | "left" | "top" | "bottom" | function(ctx, editor) -> { row, col, width, height }
     position = "cursor",
     width = 0.55, -- 0..1 ratio of editor columns, or fixed integer columns
@@ -73,7 +86,7 @@ M.defaults = {
     max_width = 110,
     min_height = 14,
     max_height = 42,
-    input_height = 3,
+    input_height = 4,
     border = "rounded",
     zindex = 60,
     start_insert = true,
@@ -151,6 +164,11 @@ end
 
 function M.setup(opts)
   M.options = deep_merge(M.defaults, opts or {})
+
+  local layout = M.options.ui.layout
+  if layout ~= "sidebar" and layout ~= "float" then
+    M.options.ui.layout = "sidebar"
+  end
 
   local pos = M.options.ui.position
   if type(pos) ~= "function" and not VALID_POSITIONS[pos] then

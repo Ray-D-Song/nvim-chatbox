@@ -1,6 +1,6 @@
 # nvim-chatbox
 
-A pure-Lua Neovim plugin for asking an AI assistant questions about selected code in a floating chatbox — powered by OpenAI-compatible SSE streaming (`/chat/completions` and `/responses`) and read-only codebase exploration tools.
+A pure-Lua Neovim plugin for asking an AI assistant questions about selected code in a far-right docked sidebar (or optional floating chatbox) — powered by OpenAI-compatible SSE streaming (`/chat/completions` and `/responses`), persistent sessions, and read-only codebase exploration tools.
 
 ![nvim-chatbox demo](imgs/demo.png)
 
@@ -9,8 +9,8 @@ A pure-Lua Neovim plugin for asking an AI assistant questions about selected cod
 - **100% Pure Lua** — zero third-party Lua plugin dependencies (uses Neovim's built-in API + `curl` for SSE streaming).
 - **Select & Ask** — visually select code (`v`, `V`, or `<C-v>`) and press `a` (configurable) to pop up the floating chatbox right away.
 - **OpenAI-Compatible SSE Streaming** — supports `/v1/chat/completions` and `/v1/responses` (with automatic fallback when a reasoning model requires `/v1/responses` for tool calls), working with OpenAI, DeepSeek (including `reasoning_content`), OpenRouter, Ollama, vLLM, and compatible gateways.
-- **Dual-Pane Floating UI & Persistent Session** — top Markdown output pane with live streaming + bottom input pane for multi-turn follow-ups. Selecting new code keeps your existing session and attaches the new snippet to the next question until you run `/clear`.
-- **Configurable Positioning** — `"cursor"` (near selected code), `"center"`, `"right"`, `"left"`, `"top"`, `"bottom"`, or a custom layout function.
+- **Far-Right Docked Sidebar (or Optional Float)** — pins the chatbox cleanly to the far right (`ui.layout = "sidebar"`, default) with a top Markdown output pane + bottom Prompt input pane, or switch to `ui.layout = "float"` with configurable `position` (`"cursor"`, `"center"`, `"right"`, `"left"`, `"top"`, `"bottom"`, or a custom function).
+- **Persistent Sessions & `/sessions` Picker** — conversations stay in a single session across new code selections and are automatically saved to disk (`stdpath("data")/chatbox/sessions/`). Use `/clear` to save & start a fresh session, or `/sessions` (`:ChatboxSessions`) to browse, restore, or delete older sessions.
 - **Autonomous Read-Only Codebase Agent** — equips the AI with safe, workspace-sandboxed read-only tools so it can inspect related code before answering:
   - `read_file` — read line ranges from workspace files (including unsaved Neovim buffers).
   - `list_files` — explore directory trees and find files by name or glob.
@@ -35,7 +35,8 @@ A pure-Lua Neovim plugin for asking an AI assistant questions about selected cod
     -- Defaults read CHATBOX_API_KEY, CHATBOX_BASE_URL, and CHATBOX_MODEL.
     -- model = "gpt-4o-mini",
     ui = {
-      position = "cursor", -- "cursor" | "center" | "right" | "left" | "top" | "bottom" | function
+      layout = "sidebar", -- "sidebar" (far right) | "float"
+      sidebar_width = 0.36,
     },
   },
 }
@@ -92,16 +93,28 @@ require("chatbox").setup({
     },
   },
 
-  -- Floating UI
+  -- Session persistence
+  storage = {
+    enabled = true,
+    dir = nil,            -- Defaults to vim.fn.stdpath("data") .. "/chatbox/sessions"
+    max_sessions = 50,
+  },
+
+  -- UI layout & appearance
   ui = {
-    position = "cursor", -- "cursor" | "center" | "right" | "left" | "top" | "bottom" | function
+    layout = "sidebar",   -- "sidebar" (fixed on far right) | "float"
+    sidebar_width = 0.36, -- 0..1 ratio of columns or fixed integer width
+    sidebar_min_width = 44,
+    sidebar_max_width = 84,
+    -- Float-only options (when layout == "float"):
+    position = "cursor",  -- "cursor" | "center" | "right" | "left" | "top" | "bottom" | function
     width = 0.55,
     height = 0.60,
     min_width = 50,
     max_width = 110,
     min_height = 14,
     max_height = 42,
-    input_height = 3,
+    input_height = 4,
     border = "rounded",
     zindex = 60,
     start_insert = true,
@@ -135,14 +148,16 @@ ui = {
 | Visual mode `a` | Open Chatbox with the selected code |
 | `:Chatbox [prompt]` | Open Chatbox for the current file (or visual range) |
 | `:ChatboxToggle` | Toggle Chatbox while keeping current conversation |
-| `:ChatboxClear` | Clear conversation history |
+| `:ChatboxClear` | Save current session and start a fresh one |
+| `:ChatboxSessions` | Open session picker to restore or delete saved sessions |
 | `:ChatboxStop` | Cancel active generation |
 | `<CR>` / `<C-s>` | Send prompt (use `<C-j>` for newline in Insert mode) |
+| `/sessions` (in Prompt) | Browse and restore persisted sessions |
+| `/clear` (in Prompt) / `<C-l>` (Normal) | Save current session and start a new one |
 | `<C-u>` / `<C-d>` / `<PageUp>` / `<PageDown>` | Scroll output up/down from either pane (pauses auto-scroll while reading above, resumes at bottom) |
 | `<Tab>` (Normal) | Switch focus between output and prompt windows |
 | `y` (Output Normal) | Copy fenced code block under cursor (or latest block) |
 | `<C-c>` | Stop streaming / agent tool loop |
-| `/clear` (in Prompt) / `<C-l>` (Normal) | Clear conversation session and start fresh |
 | `q` / `<Esc>` (Normal) | Close Chatbox |
 
 ## Highlight Groups

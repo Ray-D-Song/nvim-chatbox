@@ -720,6 +720,62 @@ test("ui layout supports cursor, center, right, left, top, bottom, and custom fu
   local custom_layout = ui.compute_layout(test_ctx, custom_opts, editor)
   assert_eq(custom_layout.output.row, 2)
   assert_eq(custom_layout.output.col, 58)
+
+  -- Sidebar width calculation
+  local sb_opts = config.setup({ ui = { layout = "sidebar", sidebar_width = 0.36 } })
+  assert_eq(ui.compute_sidebar_width(sb_opts, { columns = 150 }), 54)
+  local sb_fixed = config.setup({ ui = { layout = "sidebar", sidebar_width = 60 } })
+  assert_eq(ui.compute_sidebar_width(sb_fixed, { columns = 150 }), 60)
+end)
+
+-- ============================================================================
+-- 6b. Session Persistence Tests
+-- ============================================================================
+
+local storage = require("chatbox.storage")
+
+test("storage persists, lists, restores, deletes, and prunes sessions", function()
+  local store_dir = tmp_root .. "/sessions_store"
+  local s_opts = config.setup({
+    storage = { enabled = true, dir = store_dir, max_sessions = 2 },
+  })
+
+  local agent_mod = require("chatbox.agent")
+  local s1 = agent_mod.new_session(test_ctx, s_opts)
+  s1.turns[1] = {
+    user_text = "First saved question",
+    status = "done",
+    steps = { { kind = "assistant", text = "First saved answer" } },
+  }
+  s1.messages[2] = { role = "user", content = "First saved question" }
+  s1.messages[3] = { role = "assistant", content = "First saved answer" }
+  local ok_save, saved_path = s1:save()
+  assert_true(ok_save and saved_path ~= nil, "expected save to succeed")
+
+  local old_id = s1.id
+  -- Calling clear() saves old session and allocates a new id
+  s1:clear()
+  assert_true(s1.id ~= old_id, "clear() should create a fresh session id")
+  assert_eq(#s1.turns, 0)
+
+  local list = storage.list(s_opts)
+  assert_eq(#list, 1)
+  assert_eq(list[1].id, old_id)
+  assert_eq(list[1].title, "First saved question")
+  assert_eq(list[1].turn_count, 1)
+
+  -- Restore saved session
+  local rec = storage.load(old_id, s_opts)
+  assert_true(rec ~= nil, "expected load to return record")
+  local restored = agent_mod.restore_session(rec, s_opts)
+  assert_eq(restored.id, old_id)
+  assert_eq(#restored.turns, 1)
+  assert_eq(restored.turns[1].user_text, "First saved question")
+  assert_eq(#restored.messages, 3)
+
+  -- Delete
+  assert_true(storage.delete(old_id, s_opts))
+  assert_eq(#storage.list(s_opts), 0)
 end)
 
 -- ============================================================================

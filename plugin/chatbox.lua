@@ -31,3 +31,7 @@ end, { desc = "Clear nvim-chatbox conversation history" })
 vim.api.nvim_create_user_command("ChatboxStop", function()
   require("chatbox").cancel()
 end, { desc = "Stop active nvim-chatbox AI generation" })
+
+vim.api.nvim_create_user_command("ChatboxSessions", function()
+  require("chatbox").sessions()
+end, { desc = "Browse and restore persisted nvim-chatbox sessions" })

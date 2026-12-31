@@ -1,5 +1,6 @@
 local client = require("chatbox.client")
 local config = require("chatbox.config")
+local storage = require("chatbox.storage")
 local tools = require("chatbox.tools")
 
 local M = {}
@@ -72,14 +73,19 @@ local function context_fingerprint(ctx)
 end
 
 --- Create a multi-turn chat session bound to a code context.
---- `deps` (optional, for testing): `{ client = ..., tools = ... }`
+--- `deps` (optional, for testing): `{ client = ..., tools = ..., storage = ... }`
 function M.new_session(ctx, opts, deps)
   opts = opts or config.get()
   deps = deps or {}
   local stream_client = deps.client or client
   local tool_runner = deps.tools or tools
+  local store = deps.storage or storage
 
   local session = {
+    id = store.new_id(),
+    created_at = os.time(),
+    updated_at = os.time(),
+    title = nil,
     ctx = ctx,
     _initial_ctx = ctx,
     opts = opts,
@@ -110,6 +116,10 @@ function M.new_session(ctx, opts, deps)
     return {}
   end
 
+  function session:save()
+    return store.save(self, self.opts)
+  end
+
   function session:is_busy()
     return self.busy
   end
@@ -127,6 +137,7 @@ function M.new_session(ctx, opts, deps)
       if last and (last.status == "streaming" or last.status == "running_tools") then
         last.status = "cancelled"
       end
+      self:save()
       return true
     end
     return false
@@ -134,6 +145,13 @@ function M.new_session(ctx, opts, deps)
 
   function session:clear()
     self:cancel()
+    if #self.turns > 0 then
+      self:save()
+    end
+    self.id = store.new_id()
+    self.created_at = os.time()
+    self.updated_at = self.created_at
+    self.title = nil
     self._initial_ctx = self.ctx
     self.messages = {
       { role = "system", content = M.build_system_prompt(self.ctx, self.opts) },
@@ -288,6 +306,7 @@ function M.new_session(ctx, opts, deps)
           self.status_text = "error"
           turn.status = "error"
           turn.error = tostring(err_msg)
+          self:save()
           notify_update()
           if callbacks.on_error then
             callbacks.on_error(err_msg, self)
@@ -313,6 +332,7 @@ function M.new_session(ctx, opts, deps)
             self.busy = false
             self.status_text = "ready"
             turn.status = "done"
+            self:save()
             notify_update()
             if callbacks.on_done then
               callbacks.on_done(self)
@@ -374,6 +394,28 @@ function M.new_session(ctx, opts, deps)
     return true
   end
 
+  return session
+end
+
+--- Restore a persisted session record into a live session object.
+function M.restore_session(record, opts, deps)
+  local ctx = (type(record.ctx) == "table" and record.ctx) or {}
+  local session = M.new_session(ctx, opts, deps)
+  session.id = record.id or session.id
+  session.created_at = tonumber(record.created_at) or session.created_at
+  session.updated_at = tonumber(record.updated_at) or session.updated_at
+  session.title = record.title
+  session.api_mode = record.api_mode or session.api_mode
+  session._initial_ctx = (type(record.initial_ctx) == "table" and record.initial_ctx) or ctx
+  if type(record.messages) == "table" and #record.messages > 0 then
+    session.messages = record.messages
+  end
+  if type(record.turns) == "table" then
+    session.turns = record.turns
+  end
+  session._pending_ctx = nil
+  session._last_ctx_fp = context_fingerprint(ctx)
+  session.status_text = "ready"
   return session
 end
 

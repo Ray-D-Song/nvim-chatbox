@@ -14,7 +14,17 @@ local state = {
 
 local function ensure_ui()
   if not state.ui then
-    state.ui = ui.new()
+    state.ui = ui.new({
+      on_restore_session = function(record)
+        local opts = config.get()
+        if state.session and #state.session.turns > 0 then
+          state.session:save()
+        end
+        state.session = agent.restore_session(record, opts)
+        state.ui:open(state.session, opts)
+        vim.notify("Chatbox: restored session \"" .. tostring(state.session.title or state.session.id) .. "\"", vim.log.levels.INFO)
+      end,
+    })
   end
   return state.ui
 end
@@ -165,6 +175,12 @@ function M.cancel()
   elseif state.session then
     state.session:cancel()
   end
+end
+
+function M.sessions()
+  local view = ensure_ui()
+  view.opts = config.get()
+  view:open_session_picker()
 end
 
 function M.ask(prompt)

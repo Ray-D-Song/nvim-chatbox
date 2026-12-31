@@ -1,5 +1,6 @@
 local config = require("chatbox.config")
 local markdown = require("chatbox.markdown")
+local storage = require("chatbox.storage")
 
 local M = {}
 
@@ -19,6 +20,7 @@ function M.setup_highlights()
   end
   vim.api.nvim_set_hl(0, "ChatboxNormal", { default = true, link = "NormalFloat" })
   vim.api.nvim_set_hl(0, "ChatboxBorder", { default = true, link = "FloatBorder" })
+  vim.api.nvim_set_hl(0, "ChatboxBar", { default = true, link = "StatusLine" })
   vim.api.nvim_set_hl(0, "ChatboxTitle", { default = true, link = "FloatTitle" })
   vim.api.nvim_set_hl(0, "ChatboxFooter", { default = true, link = "Comment" })
   vim.api.nvim_set_hl(0, "ChatboxSelection", { default = true, link = "Visual" })
@@ -48,6 +50,17 @@ local function resolve_size(spec, total, min_v, max_v)
     raw = math.floor(total * 0.55)
   end
   return clamp(raw, min_v, math.min(max_v, total))
+end
+
+--- Pure width calculator for the far-right docked sidebar layout.
+function M.compute_sidebar_width(opts, editor)
+  opts = opts or config.get()
+  local ui = opts.ui or config.defaults.ui
+  editor = editor or { columns = vim.o.columns }
+  local cols = math.max(30, editor.columns or 120)
+  local max_allowed = math.max(24, math.min(ui.sidebar_max_width or 84, math.floor(cols * 0.65)))
+  local min_allowed = math.min(ui.sidebar_min_width or 44, max_allowed)
+  return resolve_size(ui.sidebar_width or 0.36, cols, min_allowed, max_allowed)
 end
 
 --- Pure layout geometry calculator for the dual-pane floating chatbox.
@@ -231,7 +244,7 @@ function M.render_lines(session, opts)
   if #turns == 0 then
     append_context_block(lines, ctx, "Context", ui)
     lines[#lines + 1] = ""
-    lines[#lines + 1] = "_Ask a question below. Press `<CR>` (or `<C-s>`) to send, `/clear` to reset session, `<C-u>/<C-d>` to scroll._"
+    lines[#lines + 1] = "_Ask a question below. `<CR>` send · `/sessions` restore history · `/clear` new session · `<C-u>/<C-d>` scroll._"
     return lines
   end
 
@@ -307,8 +320,9 @@ function M.render_lines(session, opts)
   return lines
 end
 
---- Create a stateful floating UI controller.
-function M.new()
+--- Create a stateful UI controller (supports docked right sidebar and floating layouts).
+function M.new(callbacks)
+  callbacks = callbacks or {}
   ensure_namespaces()
   M.setup_highlights()
 
@@ -319,6 +333,9 @@ function M.new()
     in_win = nil,
     session = nil,
     opts = config.get(),
+    on_restore_session = callbacks.on_restore_session,
+    _layout_mode = nil,
+    _prev_win = nil,
     _closing = false,
     _augroup = nil,
     _highlighted_buf = nil,
@@ -411,10 +428,26 @@ function M.new()
     return " <CR> Send · q Close "
   end
 
+  local function escape_statusline(str)
+    return (tostring(str or ""):gsub("%%", "%%%%"))
+  end
+
   local function update_titles()
     if not is_valid_win(self.out_win) then
       return
     end
+    local win_w = vim.api.nvim_win_get_width(self.out_win)
+    if self._layout_mode == "sidebar" then
+      local title = escape_statusline(build_title())
+      local right_hint = win_w >= 54 and " <C-u>/<C-d> Scroll · y Copy · q Close " or " q Close "
+      vim.wo[self.out_win].winbar = "%#ChatboxTitle#" .. title .. "%=%#ChatboxFooter#" .. right_hint
+      if is_valid_win(self.in_win) then
+        local in_hint = win_w >= 52 and " <CR> Send · /sessions · /clear " or " <CR> Send · /clear "
+        vim.wo[self.in_win].winbar = "%#ChatboxTitle# Prompt %=%#ChatboxFooter#" .. in_hint
+      end
+      return
+    end
+
     local ui = self.opts.ui or config.defaults.ui
     if ui.border == "none" or ui.border == false then
       return
@@ -424,7 +457,6 @@ function M.new()
       title_pos = "left",
     }
     if vim.fn.has("nvim-0.10") == 1 then
-      local win_w = vim.api.nvim_win_get_width(self.out_win)
       cfg.footer = build_footer(win_w)
       cfg.footer_pos = "right"
     end
@@ -551,7 +583,13 @@ function M.new()
 
     if text:lower() == "/clear" then
       self:clear()
-      vim.notify("Chatbox: session cleared", vim.log.levels.INFO)
+      vim.notify("Chatbox: started a new session (previous session saved)", vim.log.levels.INFO)
+      return
+    end
+
+    if text:lower() == "/sessions" then
+      vim.cmd("stopinsert")
+      self:open_session_picker()
       return
     end
 
@@ -619,12 +657,128 @@ function M.new()
     end
   end
 
+  function self:open_session_picker()
+    local items = storage.list(self.opts)
+    if #items == 0 then
+      vim.notify("Chatbox: no saved sessions yet", vim.log.levels.INFO)
+      return
+    end
+
+    local current_id = self.session and self.session.id or nil
+    local pbuf = vim.api.nvim_create_buf(false, true)
+    vim.bo[pbuf].buftype = "nofile"
+    vim.bo[pbuf].bufhidden = "wipe"
+    vim.bo[pbuf].swapfile = false
+
+    local function format_entries(list)
+      local rows = {}
+      for _, it in ipairs(list) do
+        local mark = (it.id == current_id) and "● " or "  "
+        local when = it.updated_at > 0 and os.date("%m-%d %H:%M", it.updated_at) or "??-?? ??:??"
+        local proj = (it.root ~= "" and (it.root:match("[^/]+$") or it.root)) or "-"
+        local turns_str = string.format("[%dt]", it.turn_count or 0)
+        rows[#rows + 1] = string.format("%s%s  %-5s  %-14s  %s", mark, when, turns_str, proj:sub(1, 14), it.title or "")
+      end
+      return rows
+    end
+
+    local width = clamp(math.floor(vim.o.columns * 0.65), 56, math.min(96, vim.o.columns - 6))
+    local height = clamp(#items, 4, math.min(16, vim.o.lines - 8))
+    local row = math.max(1, math.floor((vim.o.lines - height - 2) / 2))
+    local col = math.max(1, math.floor((vim.o.columns - width - 2) / 2))
+
+    local win_cfg = {
+      relative = "editor",
+      row = row,
+      col = col,
+      width = width,
+      height = height,
+      style = "minimal",
+      border = (self.opts.ui and self.opts.ui.border) or "rounded",
+      zindex = 90,
+      title = " Chatbox Sessions (<CR> Restore · d Delete · q Close) ",
+      title_pos = "left",
+    }
+
+    local pwin = vim.api.nvim_open_win(pbuf, true, win_cfg)
+    vim.wo[pwin].cursorline = true
+    vim.wo[pwin].wrap = false
+    vim.wo[pwin].number = false
+    vim.wo[pwin].signcolumn = "no"
+    vim.wo[pwin].winhl = "Normal:ChatboxNormal,FloatBorder:ChatboxBorder,FloatTitle:ChatboxTitle"
+
+    local function render_picker()
+      vim.bo[pbuf].modifiable = true
+      vim.api.nvim_buf_set_lines(pbuf, 0, -1, false, format_entries(items))
+      vim.bo[pbuf].modifiable = false
+    end
+
+    local function close_picker()
+      if vim.api.nvim_win_is_valid(pwin) then
+        pcall(vim.api.nvim_win_close, pwin, true)
+      end
+      if is_valid_win(self.in_win) then
+        pcall(vim.api.nvim_set_current_win, self.in_win)
+      end
+    end
+
+    render_picker()
+
+    vim.keymap.set("n", "<CR>", function()
+      local idx = vim.api.nvim_win_get_cursor(pwin)[1]
+      local item = items[idx]
+      if not item then
+        return
+      end
+      local record, err = storage.load(item.id, self.opts)
+      close_picker()
+      if not record then
+        vim.notify("Chatbox: failed to load session (" .. tostring(err) .. ")", vim.log.levels.ERROR)
+        return
+      end
+      if self.on_restore_session then
+        self.on_restore_session(record)
+      end
+    end, { buffer = pbuf, silent = true, nowait = true })
+
+    local function delete_selected()
+      local idx = vim.api.nvim_win_get_cursor(pwin)[1]
+      local item = items[idx]
+      if not item then
+        return
+      end
+      storage.delete(item.id, self.opts)
+      table.remove(items, idx)
+      if #items == 0 then
+        close_picker()
+        vim.notify("Chatbox: all saved sessions deleted", vim.log.levels.INFO)
+        return
+      end
+      render_picker()
+      local next_row = math.min(idx, #items)
+      pcall(vim.api.nvim_win_set_cursor, pwin, { next_row, 0 })
+    end
+
+    vim.keymap.set("n", "d", delete_selected, { buffer = pbuf, silent = true, nowait = true })
+    vim.keymap.set("n", "q", close_picker, { buffer = pbuf, silent = true, nowait = true })
+    vim.keymap.set("n", "<Esc>", close_picker, { buffer = pbuf, silent = true, nowait = true })
+  end
+
   function self:reposition()
     if not (is_valid_win(self.out_win) and is_valid_win(self.in_win)) then
       return
     end
-    local layout = M.compute_layout(self.session and self.session.ctx, self.opts)
     local ui = self.opts.ui or config.defaults.ui
+    if self._layout_mode == "sidebar" then
+      local sidebar_w = M.compute_sidebar_width(self.opts)
+      local input_h = clamp(ui.input_height or 4, 2, 10)
+      pcall(vim.api.nvim_win_set_width, self.out_win, sidebar_w)
+      pcall(vim.api.nvim_win_set_height, self.in_win, input_h)
+      update_titles()
+      return
+    end
+
+    local layout = M.compute_layout(self.session and self.session.ctx, self.opts)
     local border = ui.border or "rounded"
 
     pcall(vim.api.nvim_win_set_config, self.out_win, {
@@ -664,14 +818,20 @@ function M.new()
     clear_selection_highlight()
 
     vim.cmd("stopinsert")
-    if is_valid_win(self.in_win) then
-      pcall(vim.api.nvim_win_close, self.in_win, true)
+    local function safe_close_win(win)
+      if is_valid_win(win) and #vim.api.nvim_list_wins() > 1 then
+        pcall(vim.api.nvim_win_close, win, true)
+      end
     end
-    if is_valid_win(self.out_win) then
-      pcall(vim.api.nvim_win_close, self.out_win, true)
-    end
+    safe_close_win(self.in_win)
+    safe_close_win(self.out_win)
     self.in_win = nil
     self.out_win = nil
+    self._layout_mode = nil
+
+    if self._prev_win and is_valid_win(self._prev_win) then
+      pcall(vim.api.nvim_set_current_win, self._prev_win)
+    end
     self._closing = false
   end
 
@@ -758,6 +918,24 @@ function M.new()
     self.opts = opts or config.get()
     self._auto_scroll = true
     local ui = self.opts.ui or config.defaults.ui
+    local desired_layout = (ui.layout == "float") and "float" or "sidebar"
+
+    local cur_win = vim.api.nvim_get_current_win()
+    if cur_win ~= self.out_win and cur_win ~= self.in_win then
+      self._prev_win = cur_win
+    end
+
+    -- Fast path: if already open in the same layout mode, update in place without flickering.
+    if is_valid_win(self.out_win) and is_valid_win(self.in_win) and self._layout_mode == desired_layout then
+      apply_selection_highlight(session and session.ctx)
+      self:render()
+      update_placeholder()
+      vim.api.nvim_set_current_win(self.in_win)
+      if ui.start_insert ~= false then
+        vim.cmd("startinsert")
+      end
+      return
+    end
 
     if self:is_open() then
       self:close()
@@ -781,62 +959,96 @@ function M.new()
       vim.bo[self.in_buf].modifiable = true
     end
 
-    local layout = M.compute_layout(session and session.ctx, self.opts)
-    local border = ui.border or "rounded"
-    local zindex = ui.zindex or 60
-    local has_border = border ~= "none" and border ~= false
+    self._layout_mode = desired_layout
 
-    local out_cfg = {
-      relative = "editor",
-      row = layout.output.row,
-      col = layout.output.col,
-      width = layout.output.width,
-      height = layout.output.height,
-      style = "minimal",
-      border = border,
-      zindex = zindex,
-      focusable = true,
-    }
-    if has_border then
-      out_cfg.title = build_title()
-      out_cfg.title_pos = "left"
-      if vim.fn.has("nvim-0.10") == 1 then
-        out_cfg.footer = build_footer(layout.output.width)
-        out_cfg.footer_pos = "right"
+    if desired_layout == "sidebar" then
+      local sidebar_w = M.compute_sidebar_width(self.opts)
+      local input_h = clamp(ui.input_height or 4, 2, 10)
+
+      vim.cmd("botright vertical " .. sidebar_w .. "split")
+      self.out_win = vim.api.nvim_get_current_win()
+      vim.api.nvim_win_set_buf(self.out_win, self.out_buf)
+      vim.wo[self.out_win].winfixwidth = true
+
+      vim.cmd("belowright " .. input_h .. "split")
+      self.in_win = vim.api.nvim_get_current_win()
+      vim.api.nvim_win_set_buf(self.in_win, self.in_buf)
+      vim.wo[self.in_win].winfixwidth = true
+      vim.wo[self.in_win].winfixheight = true
+
+      pcall(vim.api.nvim_win_set_width, self.out_win, sidebar_w)
+      pcall(vim.api.nvim_win_set_height, self.in_win, input_h)
+
+      local winhl = "Normal:ChatboxNormal,EndOfBuffer:ChatboxNormal,WinBar:ChatboxBar,WinBarNC:ChatboxBar,WinSeparator:ChatboxBorder"
+      for _, win in ipairs({ self.out_win, self.in_win }) do
+        vim.wo[win].wrap = true
+        vim.wo[win].linebreak = true
+        vim.wo[win].number = false
+        vim.wo[win].relativenumber = false
+        vim.wo[win].signcolumn = "no"
+        vim.wo[win].foldenable = false
+        vim.wo[win].cursorline = false
+        vim.wo[win].winhl = winhl
       end
-    end
+      vim.wo[self.out_win].conceallevel = 2
+    else
+      local layout = M.compute_layout(session and session.ctx, self.opts)
+      local border = ui.border or "rounded"
+      local zindex = ui.zindex or 60
+      local has_border = border ~= "none" and border ~= false
 
-    local in_cfg = {
-      relative = "editor",
-      row = layout.input.row,
-      col = layout.input.col,
-      width = layout.input.width,
-      height = layout.input.height,
-      style = "minimal",
-      border = border,
-      zindex = zindex,
-      focusable = true,
-    }
-    if has_border then
-      in_cfg.title = " Prompt "
-      in_cfg.title_pos = "left"
-    end
+      local out_cfg = {
+        relative = "editor",
+        row = layout.output.row,
+        col = layout.output.col,
+        width = layout.output.width,
+        height = layout.output.height,
+        style = "minimal",
+        border = border,
+        zindex = zindex,
+        focusable = true,
+      }
+      if has_border then
+        out_cfg.title = build_title()
+        out_cfg.title_pos = "left"
+        if vim.fn.has("nvim-0.10") == 1 then
+          out_cfg.footer = build_footer(layout.output.width)
+          out_cfg.footer_pos = "right"
+        end
+      end
 
-    self.out_win = vim.api.nvim_open_win(self.out_buf, false, out_cfg)
-    self.in_win = vim.api.nvim_open_win(self.in_buf, true, in_cfg)
+      local in_cfg = {
+        relative = "editor",
+        row = layout.input.row,
+        col = layout.input.col,
+        width = layout.input.width,
+        height = layout.input.height,
+        style = "minimal",
+        border = border,
+        zindex = zindex,
+        focusable = true,
+      }
+      if has_border then
+        in_cfg.title = " Prompt "
+        in_cfg.title_pos = "left"
+      end
 
-    local winhl = "Normal:ChatboxNormal,FloatBorder:ChatboxBorder,FloatTitle:ChatboxTitle,FloatFooter:ChatboxFooter"
-    for _, win in ipairs({ self.out_win, self.in_win }) do
-      vim.wo[win].wrap = true
-      vim.wo[win].linebreak = true
-      vim.wo[win].number = false
-      vim.wo[win].relativenumber = false
-      vim.wo[win].signcolumn = "no"
-      vim.wo[win].foldenable = false
-      vim.wo[win].cursorline = false
-      vim.wo[win].winhl = winhl
+      self.out_win = vim.api.nvim_open_win(self.out_buf, false, out_cfg)
+      self.in_win = vim.api.nvim_open_win(self.in_buf, true, in_cfg)
+
+      local winhl = "Normal:ChatboxNormal,FloatBorder:ChatboxBorder,FloatTitle:ChatboxTitle,FloatFooter:ChatboxFooter"
+      for _, win in ipairs({ self.out_win, self.in_win }) do
+        vim.wo[win].wrap = true
+        vim.wo[win].linebreak = true
+        vim.wo[win].number = false
+        vim.wo[win].relativenumber = false
+        vim.wo[win].signcolumn = "no"
+        vim.wo[win].foldenable = false
+        vim.wo[win].cursorline = false
+        vim.wo[win].winhl = winhl
+      end
+      vim.wo[self.out_win].conceallevel = 2
     end
-    vim.wo[self.out_win].conceallevel = 2
 
     bind_keymaps()
     apply_selection_highlight(session and session.ctx)
