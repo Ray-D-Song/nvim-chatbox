@@ -668,6 +668,16 @@ function M.new(callbacks)
     vim.notify(string.format("Chatbox: copied %scode block (%d lines)", lang, line_count), vim.log.levels.INFO)
   end
 
+  function self:focus_input(enter_insert)
+    if not is_valid_win(self.in_win) then
+      return
+    end
+    vim.api.nvim_set_current_win(self.in_win)
+    if enter_insert ~= false then
+      vim.cmd("startinsert!")
+    end
+  end
+
   function self:switch_focus()
     if not (is_valid_win(self.out_win) and is_valid_win(self.in_win)) then
       return
@@ -913,6 +923,10 @@ function M.new(callbacks)
     map_list("n", km.copy_code, function()
       self:copy_code()
     end, self.out_buf, "Chatbox: copy code block")
+
+    map_list("n", km.focus_input, function()
+      self:focus_input(true)
+    end, self.out_buf, "Chatbox: focus prompt in insert mode")
 
     -- Input buffer specific keymaps
     map_list("n", km.submit_normal, function()

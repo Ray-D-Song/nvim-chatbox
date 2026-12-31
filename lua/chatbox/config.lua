@@ -25,6 +25,7 @@ M.defaults = {
     cancel = "<C-c>", -- Stop current generation / tool loop
     clear = "<C-l>", -- Clear conversation history
     switch_focus = "<Tab>", -- Switch focus between output and input windows
+    focus_input = { "i", "a", "I", "A", "o" }, -- Output window (Normal): jump to Prompt in Insert mode
     copy_code = "y", -- Copy fenced code block in output window (Normal mode)
     scroll_up = { "<C-u>", "<PageUp>" }, -- Scroll output pane up (works in Prompt n/i and Output n)
     scroll_down = { "<C-d>", "<PageDown>" }, -- Scroll output pane down (resumes auto-scroll at bottom)
